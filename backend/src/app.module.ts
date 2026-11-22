@@ -20,6 +20,7 @@ import { DepositsModule } from './deposits/deposits.module';
 import { InvestmentsModule } from './investments/investments.module';
 import { WithdrawalsModule } from './withdrawals/withdrawals.module';
 import { AdminModule } from './admin/admin.module';
+import { AccountDeletionModule } from './account-deletion/account-deletion.module';
 
 @Controller('health')
 export class HealthController {
@@ -44,8 +45,7 @@ export class HealthController {
   imports: [
     LoggerModule.forRoot({
       pinoHttp: {
-        genReqId: (req) =>
-          (req.headers['x-request-id'] as string) || crypto.randomUUID(),
+        genReqId: (req) => (req.headers['x-request-id'] as string) || crypto.randomUUID(),
         redact: {
           paths: [
             'req.headers.authorization',
@@ -60,8 +60,7 @@ export class HealthController {
           censor: '[REDACTED]',
         },
         customProps: (req) => ({
-          userId: (req as unknown as { user?: { publicUid?: string } }).user
-            ?.publicUid,
+          userId: (req as unknown as { user?: { publicUid?: string } }).user?.publicUid,
         }),
         level: process.env.NODE_ENV === 'test' ? 'silent' : 'info',
       },
@@ -86,6 +85,7 @@ export class HealthController {
     InvestmentsModule,
     WithdrawalsModule,
     AdminModule,
+    AccountDeletionModule,
   ],
   controllers: [HealthController],
   providers: [
@@ -104,4 +104,3 @@ export class HealthController {
   ],
 })
 export class AppModule {}
-

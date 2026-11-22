@@ -15,6 +15,7 @@ interface AdminDepositDetail {
   verifiedAmount: string | null;
   token: string;
   network: string;
+  planCode?: string | null;
   receivingAddress: string;
   status: string;
   createdAt: string;
@@ -25,6 +26,7 @@ interface AdminDepositDetail {
   user: { publicUid: string; name: string; email: string; phone: string | null };
   submission?: {
     transactionHash: string;
+    submittedTxTime?: string | null;
     screenshotStorageKey: string | null;
     notes: string | null;
     createdAt: string;
@@ -204,6 +206,16 @@ export default function AdminDepositReviewPage() {
           <div className={styles.kvRow}>
             <span className="opacity-65">Payment Network</span>
             <span className="font-semibold text-amber-400">{dep.network}</span>
+          </div>
+          <div className={styles.kvRow}>
+            <span className="opacity-65">Credit Destination</span>
+            <span className="font-semibold text-emerald-400">
+              {dep.planCode === 'WALLET_ONLY'
+                ? 'Available Wallet Principal'
+                : dep.planCode
+                  ? `Lock in ${dep.planCode}`
+                  : 'Default Active Vault'}
+            </span>
           </div>
           <div className={styles.kvRow}>
             <span className="opacity-65">Platform Receiving Address</span>

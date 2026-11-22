@@ -106,27 +106,98 @@ function loadGoogleIdentityScript() {
  * - When GOOGLE_CLIENT_ID is not yet configured -> Opens an interactive Browser Google
  *   Account Chooser modal so users can pick any saved browser Google account or add any Gmail!
  */
+const LIVE_GOOGLE_CLIENT_ID =
+  process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID ||
+  '581754029783-vlvs17urtfibu1jv4eiasipda4hel349.apps.googleusercontent.com';
+
 export function useGoogleAccountAuth({ onSuccess, toast } = {}) {
   const [chooserOpen, setChooserOpen] = React.useState(false);
   const [isBusy, setIsBusy] = React.useState(false);
 
-  const triggerGoogleLogin = React.useCallback((referralCodeParam) => {
-    setIsBusy(true);
-    try {
-      const targetUrl = new URL('/api/v1/auth/google', window.location.origin);
+  // Preload Google Identity Services script on mount for instant popup opening
+  React.useEffect(() => {
+    loadGoogleIdentityScript();
+  }, []);
+
+  const triggerGoogleLogin = React.useCallback(
+    async (referralCodeParam) => {
+      setIsBusy(true);
       const queryParams = new URLSearchParams(window.location.search);
       const ref =
         typeof referralCodeParam === 'string'
           ? referralCodeParam
           : queryParams.get('ref') || queryParams.get('referralCode') || '';
-      if (ref) {
-        targetUrl.searchParams.set('ref', ref);
+
+      try {
+        const gsiReady = await loadGoogleIdentityScript();
+        if (gsiReady && window.google?.accounts?.oauth2 && LIVE_GOOGLE_CLIENT_ID) {
+          const tokenClient = window.google.accounts.oauth2.initTokenClient({
+            client_id: LIVE_GOOGLE_CLIENT_ID,
+            scope: 'openid email profile',
+            prompt: 'select_account',
+            error_callback: () => {
+              setIsBusy(false);
+            },
+            callback: async (tokenResponse) => {
+              if (!tokenResponse || tokenResponse.error || !tokenResponse.access_token) {
+                setIsBusy(false);
+                if (tokenResponse?.error && tokenResponse.error !== 'access_denied') {
+                  toast?.error(
+                    'Google Sign-In Cancelled',
+                    tokenResponse.error_description || 'Could not complete Google authentication.',
+                  );
+                }
+                return;
+              }
+
+              try {
+                const authRes = await apiRequest(
+                  '/auth/google',
+                  {
+                    method: 'POST',
+                    body: JSON.stringify({
+                      googleAccessToken: tokenResponse.access_token,
+                      referralCode: ref || undefined,
+                    }),
+                  },
+                  false,
+                );
+                saveGoogleAccountToBrowser({
+                  email: authRes.user.email,
+                  name: authRes.user.name,
+                });
+                setIsBusy(false);
+                onSuccess?.(authRes);
+              } catch (err) {
+                setIsBusy(false);
+                const msg =
+                  err instanceof ClientApiError
+                    ? err.message
+                    : 'Unable to verify Google account with server.';
+                toast?.error('Google Sign-In Error', msg);
+              }
+            },
+          });
+
+          tokenClient.requestAccessToken({ prompt: 'select_account' });
+          return;
+        }
+      } catch {
+        // Fallback to redirect flow if popup script fails
       }
-      window.location.href = targetUrl.toString();
-    } catch {
-      window.location.href = '/api/v1/auth/google';
-    }
-  }, []);
+
+      try {
+        const targetUrl = new URL('/api/v1/auth/google', window.location.origin);
+        if (ref) {
+          targetUrl.searchParams.set('ref', ref);
+        }
+        window.location.href = targetUrl.toString();
+      } catch {
+        window.location.href = '/api/v1/auth/google';
+      }
+    },
+    [onSuccess, toast],
+  );
 
   return {
     triggerGoogleLogin,

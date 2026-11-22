@@ -21,6 +21,12 @@ import {
   X,
 } from 'lucide-react';
 import { adminApi, AdminApiError } from '../../../lib/api';
+import {
+  buildQueryString,
+  PaginationBar,
+  TableToolbar,
+  useDebouncedValue,
+} from '../../../../components/TableControls';
 import styles from './admin-referrals.module.css';
 
 interface AdminOverviewData {
@@ -120,15 +126,38 @@ export default function AdminReferralsPage() {
     queryFn: () => adminApi<AdminOverviewData>('/admin/referrals/overview'),
   });
 
-  const { data: usersData, refetch: refetchUsers } = useQuery<{
+  const [usersPage, setUsersPage] = React.useState(1);
+  const [usersLimit, setUsersLimit] = React.useState(10);
+  const debouncedUserSearch = useDebouncedValue(userSearch, 300);
+
+  const [auditPage, setAuditPage] = React.useState(1);
+  const [auditLimit, setAuditLimit] = React.useState(10);
+  const debouncedAuditSearch = useDebouncedValue(auditSearch, 300);
+
+  const usersQueryParams = React.useMemo(
+    () => ({
+      paginated: 1,
+      page: usersPage,
+      limit: usersLimit,
+      offset: (usersPage - 1) * usersLimit,
+      search: debouncedUserSearch || undefined,
+      q: debouncedUserSearch || undefined,
+    }),
+    [usersPage, usersLimit, debouncedUserSearch],
+  );
+
+  const {
+    data: usersData,
+    refetch: refetchUsers,
+    isFetching: usersLoading,
+  } = useQuery<{
     users: ReferralUserRow[];
     total: number;
+    pagination?: { page: number; limit: number; totalRecords: number; totalPages: number };
   }>({
-    queryKey: ['admin-referrals-users', userSearch],
-    queryFn: () =>
-      adminApi<{ users: ReferralUserRow[]; total: number }>(
-        `/admin/referrals/users?search=${encodeURIComponent(userSearch)}`,
-      ),
+    queryKey: ['admin-referrals-users', usersQueryParams],
+    queryFn: () => adminApi(`/admin/referrals/users${buildQueryString(usersQueryParams)}`),
+    placeholderData: (prev) => prev,
   });
 
   const { data: treeData, refetch: refetchTree } = useQuery<{ rootUsers: TreeNode[] }>({
@@ -136,17 +165,31 @@ export default function AdminReferralsPage() {
     queryFn: () => adminApi<{ rootUsers: TreeNode[] }>('/admin/referrals/tree'),
   });
 
-  const { data: auditData, refetch: refetchAudit } = useQuery<{
+  const auditQueryParams = React.useMemo(
+    () => ({
+      paginated: 1,
+      page: auditPage,
+      limit: auditLimit,
+      offset: (auditPage - 1) * auditLimit,
+      search: debouncedAuditSearch || undefined,
+      q: debouncedAuditSearch || undefined,
+      level: selectedLevelFilter || undefined,
+    }),
+    [auditPage, auditLimit, debouncedAuditSearch, selectedLevelFilter],
+  );
+
+  const {
+    data: auditData,
+    refetch: refetchAudit,
+    isFetching: auditLoading,
+  } = useQuery<{
     commissions: CommissionAuditRow[];
     total: number;
+    pagination?: { page: number; limit: number; totalRecords: number; totalPages: number };
   }>({
-    queryKey: ['admin-referrals-commissions', auditSearch, selectedLevelFilter],
-    queryFn: () =>
-      adminApi<{ commissions: CommissionAuditRow[]; total: number }>(
-        `/admin/referrals/commissions?search=${encodeURIComponent(auditSearch)}${
-          selectedLevelFilter ? `&level=${selectedLevelFilter}` : ''
-        }`,
-      ),
+    queryKey: ['admin-referrals-commissions', auditQueryParams],
+    queryFn: () => adminApi(`/admin/referrals/commissions${buildQueryString(auditQueryParams)}`),
+    placeholderData: (prev) => prev,
   });
 
   // Assign Referrer Mutation
@@ -515,21 +558,24 @@ export default function AdminReferralsPage() {
       {/* 5. Tab 2: Users & Relationship Directory */}
       {activeTab === 'USERS' && (
         <div className={styles.contentCard}>
-          <div className={styles.toolbarRow}>
-            <div className={styles.searchWrap}>
-              <Search className={styles.searchIcon} />
-              <input
-                type="text"
-                placeholder="Search by UID, name, email, or code..."
-                value={userSearch}
-                onChange={(e) => setUserSearch(e.target.value)}
-                className={styles.searchInput}
-              />
-            </div>
-            <span className="text-xs text-slate-400">
-              Showing {usersData?.users?.length || 0} of {usersData?.total || 0} accounts
-            </span>
-          </div>
+          <TableToolbar
+            searchValue={userSearch}
+            onSearchChange={(val) => {
+              setUserSearch(val);
+              setUsersPage(1);
+            }}
+            searchPlaceholder="Search by UID, name, email, or referral code..."
+            pdfConfig={{
+              endpoint: '/admin/referrals/users',
+              queryParams: usersQueryParams,
+              mode: 'admin',
+              filenameBase: 'navrix-referral-partners',
+            }}
+            onReset={() => {
+              setUserSearch('');
+              setUsersPage(1);
+            }}
+          />
 
           <div className={styles.tableWrapper}>
             <table className={styles.adminTable}>
@@ -601,49 +647,72 @@ export default function AdminReferralsPage() {
               </tbody>
             </table>
           </div>
+
+          <PaginationBar
+            page={usersData?.pagination?.page || usersPage}
+            totalPages={
+              usersData?.pagination?.totalPages ||
+              Math.max(1, Math.ceil((usersData?.total || 0) / usersLimit))
+            }
+            totalRecords={usersData?.pagination?.totalRecords ?? usersData?.total ?? 0}
+            limit={usersLimit}
+            onPageChange={setUsersPage}
+            onLimitChange={(nextLim) => {
+              setUsersLimit(nextLim);
+              setUsersPage(1);
+            }}
+            loading={usersLoading}
+            itemLabel="partners"
+          />
         </div>
       )}
 
       {/* 6. Tab 3: Commission Audit Ledger */}
       {activeTab === 'AUDIT' && (
         <div className={styles.contentCard}>
-          <div className={styles.toolbarRow}>
-            <div className={styles.searchWrap}>
-              <Search className={styles.searchIcon} />
-              <input
-                type="text"
-                placeholder="Search commission UID, referrer, investor, investment..."
-                value={auditSearch}
-                onChange={(e) => setAuditSearch(e.target.value)}
-                className={styles.searchInput}
-              />
-            </div>
-            <div className="flex items-center gap-3">
-              <select
-                value={selectedLevelFilter}
-                onChange={(e) =>
-                  setSelectedLevelFilter(e.target.value ? Number(e.target.value) : '')
-                }
-                className={styles.filterSelect}
-              >
-                <option value="">All Levels (1–10)</option>
-                <option value="1">Level 1 (8%)</option>
-                <option value="2">Level 2 (4%)</option>
-                <option value="3">Level 3 (2%)</option>
-                <option value="4">Level 4 (2%)</option>
-                <option value="5">Level 5 (2%)</option>
-                <option value="6">Level 6 (1%)</option>
-                <option value="7">Level 7 (1%)</option>
-                <option value="8">Level 8 (1%)</option>
-                <option value="9">Level 9 (1%)</option>
-                <option value="10">Level 10 (1%)</option>
-              </select>
+          <TableToolbar
+            searchValue={auditSearch}
+            onSearchChange={(val) => {
+              setAuditSearch(val);
+              setAuditPage(1);
+            }}
+            searchPlaceholder="Search commission UID, referrer, investor, investment..."
+            statusValue={selectedLevelFilter ? String(selectedLevelFilter) : ''}
+            onStatusChange={(val) => {
+              setSelectedLevelFilter(val ? Number(val) : '');
+              setAuditPage(1);
+            }}
+            statusOptions={[
+              { value: '', label: 'All Levels (1–10)' },
+              { value: '1', label: 'Level 1 (8%)' },
+              { value: '2', label: 'Level 2 (4%)' },
+              { value: '3', label: 'Level 3 (2%)' },
+              { value: '4', label: 'Level 4 (2%)' },
+              { value: '5', label: 'Level 5 (2%)' },
+              { value: '6', label: 'Level 6 (1%)' },
+              { value: '7', label: 'Level 7 (1%)' },
+              { value: '8', label: 'Level 8 (1%)' },
+              { value: '9', label: 'Level 9 (1%)' },
+              { value: '10', label: 'Level 10 (1%)' },
+            ]}
+            extraFilters={
               <button type="button" onClick={handleExportCsv} className={styles.actionBtn}>
                 <Download className="w-4 h-4" />
                 CSV
               </button>
-            </div>
-          </div>
+            }
+            pdfConfig={{
+              endpoint: '/admin/referrals/commissions',
+              queryParams: auditQueryParams,
+              mode: 'admin',
+              filenameBase: 'navrix-referral-commissions',
+            }}
+            onReset={() => {
+              setAuditSearch('');
+              setSelectedLevelFilter('');
+              setAuditPage(1);
+            }}
+          />
 
           <div className={styles.tableWrapper}>
             <table className={styles.adminTable}>
@@ -701,6 +770,23 @@ export default function AdminReferralsPage() {
               </tbody>
             </table>
           </div>
+
+          <PaginationBar
+            page={auditData?.pagination?.page || auditPage}
+            totalPages={
+              auditData?.pagination?.totalPages ||
+              Math.max(1, Math.ceil((auditData?.total || 0) / auditLimit))
+            }
+            totalRecords={auditData?.pagination?.totalRecords ?? auditData?.total ?? 0}
+            limit={auditLimit}
+            onPageChange={setAuditPage}
+            onLimitChange={(nextLim) => {
+              setAuditLimit(nextLim);
+              setAuditPage(1);
+            }}
+            loading={auditLoading}
+            itemLabel="commissions"
+          />
         </div>
       )}
 

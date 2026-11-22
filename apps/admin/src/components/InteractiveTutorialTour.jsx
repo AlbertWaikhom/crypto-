@@ -45,7 +45,7 @@ const USER_TUTORIAL_STEPS = [
     subtitle: 'Track your sovereign BEP-20 USDT equity in real-time',
     description:
       'View your Available Balance (ready for deployment or withdrawal), Invested Balance (actively working in quantitative vaults), and lifetime Yield Accruals with cryptographic precision.',
-    targetSelector: '[data-tour="vault-balances"]',
+    targetSelector: '[data-tour="vault-balances"], [data-tour="dock-dashboard"]',
     fallbackRoute: '/dashboard',
     highlightHint: 'Dashboard · Real-Time Equity',
     icon: Wallet,
@@ -56,7 +56,7 @@ const USER_TUTORIAL_STEPS = [
     subtitle: 'Automated quantitative strategy allocations',
     description:
       'Explore our audited quantitative investment plans. Stake USDT into Botxp Semi-Auto, ARB24x5 Hedge, or Novex Pooled Capital with automated daily yield accrual.',
-    targetSelector: '[data-tour="nav-investments"]',
+    targetSelector: '[data-tour="dock-investments"], [data-tour="nav-investments"]',
     fallbackRoute: '/investments',
     highlightHint: 'Navigation · Vault Plans',
     icon: TrendingUp,
@@ -67,7 +67,7 @@ const USER_TUTORIAL_STEPS = [
     subtitle: 'Mathematical returns credited directly to your balance',
     description:
       'Monitor every periodic yield credit in the Yield Ledger. Earnings are deposited directly into your available balance without manual lockups or hidden deductions.',
-    targetSelector: '[data-tour="nav-yield"]',
+    targetSelector: '[data-tour="nav-yield"], [data-tour="dock-investments"]',
     fallbackRoute: '/interest-history',
     highlightHint: 'Navigation · Yield Credits',
     icon: Coins,
@@ -78,7 +78,7 @@ const USER_TUTORIAL_STEPS = [
     subtitle: 'BEP-20 USDT transfer with 12-block SLA verification',
     description:
       'Generate dynamic deposit orders mapped to your public USR-xxxx identifier. Send BEP-20 USDT from Binance, Trust Wallet, or MetaMask and submit the 66-character tx hash.',
-    targetSelector: '[data-tour="nav-deposit"]',
+    targetSelector: '[data-tour="dock-deposit"], [data-tour="nav-deposit"]',
     fallbackRoute: '/deposit',
     highlightHint: 'Navigation · Deposit USDT',
     icon: ArrowDownToLine,
@@ -89,7 +89,7 @@ const USER_TUTORIAL_STEPS = [
     subtitle: 'Atomic escrow settlement directly to your BSC wallet',
     description:
       'Request principal or yield payouts at any time. Liquidity is escrow-locked during SLA review to prevent overdrafts, then dispatched directly on-chain to your destination address.',
-    targetSelector: '[data-tour="nav-withdraw"]',
+    targetSelector: '[data-tour="dock-withdraw"], [data-tour="nav-withdraw"]',
     fallbackRoute: '/withdraw',
     highlightHint: 'Navigation · Withdraw USDT',
     icon: ArrowUpFromLine,
@@ -100,7 +100,7 @@ const USER_TUTORIAL_STEPS = [
     subtitle: 'Earn continuous commission from your affiliate network',
     description:
       'Share your unique referral link to earn 8% on Level 1 direct referrals, 4% on Level 2, 2% on Levels 3–5, and 1% on Levels 6–10. Inspect your visual downline organogram and instant ledger payouts.',
-    targetSelector: '[data-tour="nav-referrals"]',
+    targetSelector: '[data-tour="nav-referrals"], [data-tour="dock-more"]',
     fallbackRoute: '/referrals',
     highlightHint: 'Navigation · Refer & Earn',
     icon: Share2Icon,
@@ -111,7 +111,7 @@ const USER_TUTORIAL_STEPS = [
     subtitle: 'Institutional protection and double-entry transparency',
     description:
       'Enforce TOTP 2FA authenticator app protection, review active login sessions, verify jurisdiction compliance, and customize your tutorial preferences at any time.',
-    targetSelector: '[data-tour="nav-security"]',
+    targetSelector: '[data-tour="nav-security"], [data-tour="dock-more"]',
     fallbackRoute: '/security',
     highlightHint: 'Navigation · Security & Profile',
     icon: ShieldCheck,
@@ -125,7 +125,8 @@ const ADMIN_TUTORIAL_STEPS = [
     subtitle: 'Platform-wide telemetry, liquidity & SLA metrics',
     description:
       'Monitor aggregate USDT vault liquidity, pending deposit/withdrawal queues, active user sessions, and double-entry ledger equity across the platform in real-time.',
-    targetSelector: '[data-tour="admin-command-deck"]',
+    targetSelector:
+      '[data-tour="admin-command-deck"], [data-tour="dock-dashboard"], [data-tour="admin-nav-dashboard"]',
     fallbackRoute: '/admin/dashboard',
     highlightHint: 'Command · Ops Deck',
     icon: LayoutDashboard,
@@ -136,7 +137,7 @@ const ADMIN_TUTORIAL_STEPS = [
     subtitle: 'Cryptographic transaction validation & SLA reviews',
     description:
       'Review inbound BEP-20 USDT submissions. Query BSC on-chain blocks, inspect transaction hashes, and approve deposits to atomically credit investments and distribute multi-level referral commissions.',
-    targetSelector: '[data-tour="admin-deposits"]',
+    targetSelector: '[data-tour="admin-deposits"], [data-tour="admin-nav-deposits"]',
     fallbackRoute: '/admin/deposits',
     highlightHint: 'Treasury Ops · Deposits Queue',
     icon: ArrowDownToLine,
@@ -147,7 +148,7 @@ const ADMIN_TUTORIAL_STEPS = [
     subtitle: 'Authorize outbound payouts with liquidity protection',
     description:
       'Verify withdrawal requests, review destination addresses, and confirm on-chain payouts. Balance transitions are atomically locked to prevent double-spending or overdrafts.',
-    targetSelector: '[data-tour="admin-withdrawals"]',
+    targetSelector: '[data-tour="admin-withdrawals"], [data-tour="admin-nav-withdrawals"]',
     fallbackRoute: '/admin/withdrawals',
     highlightHint: 'Treasury Ops · Withdrawals',
     icon: ArrowUpFromLine,
@@ -158,7 +159,7 @@ const ADMIN_TUTORIAL_STEPS = [
     subtitle: '10-Level affiliate tree, downlines & payout audit',
     description:
       'Inspect the complete multi-tier affiliate organogram down to 10 levels. Track network investment volume, audit every commission credited, and manually assign or update referrers with cycle validation.',
-    targetSelector: '[data-tour="admin-referrals"]',
+    targetSelector: '[data-tour="admin-referrals"], [data-tour="admin-nav-referrals"]',
     fallbackRoute: '/admin/referrals',
     highlightHint: 'Ledger & Audit · Referral Chain',
     icon: Network,
@@ -169,7 +170,7 @@ const ADMIN_TUTORIAL_STEPS = [
     subtitle: 'Portfolio monitoring and automated interest distribution',
     description:
       'Inspect all active customer vault plans. Run the daily yield calculation engine, review interest credits, and update quantitative plan APR parameters.',
-    targetSelector: '[data-tour="admin-investments"]',
+    targetSelector: '[data-tour="admin-investments"], [data-tour="admin-nav-investments"]',
     fallbackRoute: '/admin/investments',
     highlightHint: 'Treasury Ops · Investments & Interest',
     icon: TrendingUp,
@@ -180,7 +181,7 @@ const ADMIN_TUTORIAL_STEPS = [
     subtitle: 'Zero-discrepancy mathematical accounting records',
     description:
       'Every financial mutation creates an immutable double-entry ledger entry. Cross-reference internal balances against Binance Smart Chain on-chain contracts with mathematical certainty.',
-    targetSelector: '[data-tour="admin-ledger"]',
+    targetSelector: '[data-tour="admin-ledger"], [data-tour="admin-nav-ledger"]',
     fallbackRoute: '/admin/ledger',
     highlightHint: 'Ledger & Audit · Immutable Ledger',
     icon: FileSpreadsheet,
@@ -191,7 +192,7 @@ const ADMIN_TUTORIAL_STEPS = [
     subtitle: 'Global parameters, circuit breakers and tutorial controls',
     description:
       'Configure minimum/maximum deposit thresholds, review SLAs, toggle emergency circuit breakers, and review or customize admin and user tutorial settings.',
-    targetSelector: '[data-tour="admin-settings"]',
+    targetSelector: '[data-tour="admin-settings"], [data-tour="admin-nav-settings"]',
     fallbackRoute: '/admin/settings',
     highlightHint: 'Governance · System Params',
     icon: Settings,
@@ -218,6 +219,49 @@ function Share2Icon(props) {
       <line x1="15.41" y1="6.51" x2="8.59" y2="10.49" />
     </svg>
   );
+}
+
+/**
+ * Resolve the first truly visible DOM element among comma-separated fallback selectors.
+ * Filters out off-screen elements (e.g. desktop sidebars translated to left: -280px on mobile).
+ */
+export function resolveVisibleTarget(selectorString) {
+  if (!selectorString || typeof document === 'undefined') return null;
+  const parts = selectorString
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  for (const sel of parts) {
+    try {
+      const el = document.querySelector(sel);
+      if (!el) continue;
+
+      const rect = el.getBoundingClientRect();
+      const style = window.getComputedStyle(el);
+
+      // Must not be hidden via display, visibility, opacity 0, or zero dimensions
+      if (
+        style.display === 'none' ||
+        style.visibility === 'hidden' ||
+        parseFloat(style.opacity || '1') === 0 ||
+        rect.width <= 0 ||
+        rect.height <= 0
+      ) {
+        continue;
+      }
+
+      // Element must be inside horizontal viewport (not translated off-screen like hidden sidebars)
+      if (rect.right <= 0 || rect.left >= window.innerWidth) {
+        continue;
+      }
+
+      return el;
+    } catch {
+      // Continue to next selector
+    }
+  }
+  return null;
 }
 
 // ---------------------------------------------------------------------------
@@ -290,8 +334,7 @@ export function InteractiveTutorialTour() {
   React.useEffect(() => {
     if (!isOpen || !currentStep) return undefined;
 
-    const selector = currentStep.targetSelector;
-    const targetEl = selector ? document.querySelector(selector) : null;
+    const targetEl = resolveVisibleTarget(currentStep.targetSelector);
 
     if (targetEl) {
       targetEl.classList.add(styles.targetHighlighted);
@@ -311,61 +354,123 @@ export function InteractiveTutorialTour() {
   const updateTargetPosition = React.useCallback(() => {
     if (!isOpen || !currentStep) return;
 
-    const selector = currentStep.targetSelector;
-    let targetEl = null;
-
-    if (selector) {
-      targetEl = document.querySelector(selector);
-    }
+    const targetEl = resolveVisibleTarget(currentStep.targetSelector);
+    const isMobile = typeof window !== 'undefined' && window.innerWidth <= 640;
+    const isTablet =
+      typeof window !== 'undefined' && window.innerWidth > 640 && window.innerWidth <= 1024;
 
     if (targetEl) {
       // Target found on current screen
       const rect = targetEl.getBoundingClientRect();
-      // Scroll into view if out of viewport
-      if (rect.top < 0 || rect.bottom > window.innerHeight) {
-        targetEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      const isFixedElement =
+        typeof window !== 'undefined' &&
+        (window.getComputedStyle(targetEl).position === 'fixed' ||
+          window.getComputedStyle(targetEl).position === 'sticky');
+
+      // Scroll into view if not a fixed dock/header and out of vertical viewport
+      if (!isFixedElement) {
+        if (isMobile) {
+          if (rect.top < 60 || rect.bottom > window.innerHeight * 0.55) {
+            targetEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          }
+        } else {
+          if (rect.top < 0 || rect.bottom > window.innerHeight) {
+            targetEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          }
+        }
       }
 
       setTargetRect({
-        top: Math.max(8, rect.top - 6),
-        left: Math.max(8, rect.left - 6),
+        top: Math.max(4, rect.top - 6),
+        left: Math.max(4, rect.left - 6),
         width: rect.width + 12,
         height: rect.height + 12,
       });
 
-      // Calculate Tooltip position relative to target element
-      const cardWidth = Math.min(440, window.innerWidth - 32);
-      const cardHeight = 310;
-      const spaceBelow = window.innerHeight - rect.bottom;
-      const spaceAbove = rect.top;
+      if (isMobile) {
+        // MOBILE UX: Dock as Native-Grade Bottom Sheet or Top Sheet
+        // If target is in the lower portion of the screen (e.g. mobile dock), place card at TOP
+        const isTargetInBottomHalf = rect.bottom > window.innerHeight * 0.65;
 
-      let topPos;
-      let leftPos = Math.max(16, Math.min(rect.left, window.innerWidth - cardWidth - 16));
-
-      if (spaceBelow >= cardHeight + 20) {
-        // Place below target
-        topPos = rect.bottom + 14;
-      } else if (spaceAbove >= cardHeight + 20) {
-        // Place above target
-        topPos = Math.max(16, rect.top - cardHeight - 14);
+        if (isTargetInBottomHalf) {
+          setTooltipPos({
+            top: 'calc(0.75rem + env(safe-area-inset-top, 0px))',
+            bottom: 'auto',
+            left: '0.75rem',
+            right: '0.75rem',
+            width: 'calc(100vw - 1.5rem)',
+            maxWidth: '100%',
+            transform: 'none',
+          });
+        } else {
+          setTooltipPos({
+            top: 'auto',
+            bottom: 'calc(0.5rem + env(safe-area-inset-bottom, 0px))',
+            left: '0.5rem',
+            right: '0.5rem',
+            width: 'calc(100vw - 1rem)',
+            maxWidth: '100%',
+            transform: 'none',
+          });
+        }
       } else {
-        // Center vertically beside or in window
-        topPos = Math.max(16, (window.innerHeight - cardHeight) / 2);
-      }
+        // TABLET & DESKTOP: Floating Card with viewport boundary clamping
+        const cardWidth = Math.min(isTablet ? 410 : 440, window.innerWidth - 32);
+        const cardHeight = isTablet ? 320 : 330;
+        const spaceBelow = window.innerHeight - rect.bottom;
+        const spaceAbove = rect.top;
 
-      setTooltipPos({
-        top: `${topPos}px`,
-        left: `${leftPos}px`,
-        transform: 'none',
-      });
+        let topPos;
+        const leftPos = Math.max(16, Math.min(rect.left, window.innerWidth - cardWidth - 16));
+
+        if (spaceBelow >= cardHeight + 20) {
+          // Place below target
+          topPos = rect.bottom + 14;
+        } else if (spaceAbove >= cardHeight + 20) {
+          // Place above target
+          topPos = Math.max(16, rect.top - cardHeight - 14);
+        } else {
+          // Center vertically beside or in window
+          topPos = Math.max(16, (window.innerHeight - cardHeight) / 2);
+        }
+
+        // Clamp topPos within screen bounds
+        topPos = Math.max(16, Math.min(topPos, window.innerHeight - cardHeight - 16));
+
+        setTooltipPos({
+          top: `${topPos}px`,
+          bottom: 'auto',
+          left: `${leftPos}px`,
+          right: 'auto',
+          width: `${cardWidth}px`,
+          maxWidth: `${cardWidth}px`,
+          transform: 'none',
+        });
+      }
     } else {
-      // Target not on screen: center tooltip card gracefully
+      // Target not on screen: center tooltip card gracefully or dock as bottom sheet
       setTargetRect(null);
-      setTooltipPos({
-        top: '50%',
-        left: '50%',
-        transform: 'translate(-50%, -50%)',
-      });
+      if (isMobile) {
+        setTooltipPos({
+          top: 'auto',
+          bottom: 'calc(0.5rem + env(safe-area-inset-bottom, 0px))',
+          left: '0.5rem',
+          right: '0.5rem',
+          width: 'calc(100vw - 1rem)',
+          maxWidth: '100%',
+          transform: 'none',
+        });
+      } else {
+        setTooltipPos({
+          top: '50%',
+          bottom: 'auto',
+          left: '50%',
+          right: 'auto',
+          width: `${Math.min(440, window.innerWidth - 32)}px`,
+          maxWidth: '440px',
+          transform: 'translate(-50%, -50%)',
+        });
+      }
     }
   }, [isOpen, currentStep]);
 
@@ -460,12 +565,16 @@ export function InteractiveTutorialTour() {
         />
       )}
 
-      {/* Floating Tutorial Tooltip Card */}
+      {/* Floating / Docked Tutorial Tooltip Card */}
       <div
         className={styles.tooltipCard}
         style={{
           top: tooltipPos.top,
+          bottom: tooltipPos.bottom,
           left: tooltipPos.left,
+          right: tooltipPos.right,
+          width: tooltipPos.width,
+          maxWidth: tooltipPos.maxWidth,
           transform: tooltipPos.transform,
         }}
       >
@@ -529,24 +638,26 @@ export function InteractiveTutorialTour() {
 
         {/* Footer & Controls */}
         <div className={styles.cardFooter}>
-          {/* Progress dots */}
-          <div className={styles.progressDots}>
-            {steps.map((s, idx) => (
-              <button
-                key={s.id}
-                type="button"
-                onClick={() => setCurrentStepIndex(idx)}
-                className={`${styles.dot} ${idx === currentStepIndex ? styles.dotActive : ''}`}
-                title={`Jump to ${s.title}`}
-              />
-            ))}
+          <div className={styles.footerMetaRow}>
+            {/* Progress dots */}
+            <div className={styles.progressDots}>
+              {steps.map((s, idx) => (
+                <button
+                  key={s.id}
+                  type="button"
+                  onClick={() => setCurrentStepIndex(idx)}
+                  className={`${styles.dot} ${idx === currentStepIndex ? styles.dotActive : ''}`}
+                  title={`Jump to ${s.title}`}
+                />
+              ))}
+            </div>
+            <button type="button" onClick={handleSkip} className={styles.skipLink}>
+              Skip Tour
+            </button>
           </div>
 
           {/* Navigation buttons */}
           <div className={styles.btnGroup}>
-            <button type="button" onClick={handleSkip} className={styles.skipLink}>
-              Skip Tour
-            </button>
             <button
               type="button"
               onClick={handlePrev}

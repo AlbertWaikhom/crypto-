@@ -1,0 +1,333 @@
+import * as fs from 'fs';
+import * as path from 'path';
+import PDFDocument from 'pdfkit';
+import type { Response } from 'express';
+
+export interface PdfColumnDef<T = Record<string, unknown>> {
+  header: string;
+  width: number;
+  align?: 'left' | 'right' | 'center';
+  value: (row: T, index: number) => string;
+}
+
+export interface PdfReportOptions<T = Record<string, unknown>> {
+  title: string;
+  subtitle: string;
+  reportType: string;
+  generatedBy?: string;
+  scopeLabel: string;
+  appliedFilters: string[];
+  totalMatchedRecords: number;
+  rows: T[];
+  columns: PdfColumnDef<T>[];
+  landscape?: boolean;
+  filenamePrefix: string;
+}
+
+let cachedLogoBuffer: Buffer | null | undefined;
+function getNavrixLogoBuffer(): Buffer | null {
+  if (cachedLogoBuffer !== undefined) return cachedLogoBuffer;
+  const candidates = [
+    path.resolve(__dirname, '../../../apps/web/public/brand/logo-mark.png'),
+    path.resolve(__dirname, '../../apps/web/public/brand/logo-mark.png'),
+    path.resolve(process.cwd(), '../apps/web/public/brand/logo-mark.png'),
+    path.resolve(process.cwd(), 'apps/web/public/brand/logo-mark.png'),
+  ];
+  for (const c of candidates) {
+    try {
+      if (fs.existsSync(c)) {
+        cachedLogoBuffer = fs.readFileSync(c);
+        return cachedLogoBuffer;
+      }
+    } catch {
+      // try next path
+    }
+  }
+  cachedLogoBuffer = null;
+  return null;
+}
+
+export function formatPdfTimestampUtc(input: Date | string | null | undefined): string {
+  if (!input) return '—';
+  const d = typeof input === 'string' ? new Date(input) : input;
+  if (Number.isNaN(d.getTime())) return '—';
+  return d.toISOString().replace('T', ' ').slice(0, 19) + ' UTC';
+}
+
+export function formatPdfAmount(val: unknown, suffix = 'USDT'): string {
+  if (val === null || val === undefined || val === '') return '—';
+  const num = Number(val);
+  if (!Number.isFinite(num)) return String(val);
+  const formatted = num.toLocaleString('en-US', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+  return suffix ? `${formatted} ${suffix}` : formatted;
+}
+
+export async function generateNavrixPdfBuffer<T>(opts: PdfReportOptions<T>): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    const doc = new PDFDocument({
+      size: 'A4',
+      layout: opts.landscape !== false ? 'landscape' : 'portrait',
+      margin: 32,
+      bufferPages: true,
+      info: {
+        Title: `NAVRIX — ${opts.title}`,
+        Author: 'NAVRIX Sovereign Financial Gateway',
+        Subject: opts.reportType,
+      },
+    });
+
+    const chunks: Buffer[] = [];
+    doc.on('data', (chunk: Buffer) => chunks.push(chunk));
+    doc.on('end', () => resolve(Buffer.concat(chunks)));
+    doc.on('error', reject);
+
+    const margin = 32;
+    const pageWidth = doc.page.width;
+    const pageHeight = doc.page.height;
+    const usableWidth = pageWidth - margin * 2;
+    const footerHeight = 32;
+    const bottomLimit = pageHeight - margin - footerHeight;
+
+    // Scale column widths proportionally if sum doesn't match usableWidth
+    const rawColSum = opts.columns.reduce((s, c) => s + c.width, 0) || usableWidth;
+    const scale = usableWidth / rawColSum;
+    const cols = opts.columns.map((c) => ({
+      ...c,
+      scaledWidth: Math.floor(c.width * scale),
+    }));
+
+    const logoBuf = getNavrixLogoBuffer();
+    const generatedAtUtc = formatPdfTimestampUtc(new Date());
+
+    const drawHeaderBanner = (isFirstPage: boolean) => {
+      // Dark navy header block
+      const headerHeight = isFirstPage ? 84 : 44;
+      doc.save();
+      doc.rect(margin, margin, usableWidth, headerHeight).fill('#070B14');
+      doc.rect(margin, margin + headerHeight - 3, usableWidth, 3).fill('#F5B82E');
+
+      if (logoBuf) {
+        try {
+          doc.image(logoBuf, margin + 12, margin + (isFirstPage ? 14 : 9), {
+            fit: [isFirstPage ? 26 : 20, isFirstPage ? 26 : 20],
+          });
+        } catch {
+          // ignore invalid image
+        }
+      }
+
+      const titleX = margin + (logoBuf ? (isFirstPage ? 46 : 38) : 14);
+      doc
+        .fillColor('#F5B82E')
+        .font('Helvetica-Bold')
+        .fontSize(isFirstPage ? 11 : 9.5)
+        .text('NAVRIX INSTITUTIONAL REPORT', titleX, margin + (isFirstPage ? 12 : 9), {
+          lineBreak: false,
+        });
+
+      doc
+        .fillColor('#FFFFFF')
+        .font('Helvetica-Bold')
+        .fontSize(isFirstPage ? 14 : 10)
+        .text(opts.title, titleX, margin + (isFirstPage ? 26 : 22), {
+          lineBreak: false,
+        });
+
+      doc
+        .fillColor('#CBD5E1')
+        .font('Helvetica')
+        .fontSize(8)
+        .text(generatedAtUtc, margin + usableWidth - 170, margin + 14, {
+          width: 156,
+          align: 'right',
+          lineBreak: false,
+        });
+
+      if (isFirstPage) {
+        const metaLine = [
+          `Report Type: ${opts.reportType}`,
+          `Export Scope: ${opts.scopeLabel}`,
+          `Matched Records: ${opts.totalMatchedRecords}`,
+          opts.generatedBy ? `Generated By: ${opts.generatedBy}` : '',
+        ]
+          .filter(Boolean)
+          .join('   |   ');
+
+        doc
+          .fillColor('#94A3B8')
+          .font('Helvetica')
+          .fontSize(7.8)
+          .text(metaLine, margin + 14, margin + 50, {
+            width: usableWidth - 28,
+            lineBreak: false,
+          });
+
+        const filterLine =
+          opts.appliedFilters.length > 0
+            ? `Filters: ${opts.appliedFilters.join(' · ')}`
+            : 'Filters: None (Default Sort Applied)';
+
+        doc
+          .fillColor('#E2E8F0')
+          .font('Helvetica')
+          .fontSize(7.8)
+          .text(filterLine, margin + 14, margin + 63, {
+            width: usableWidth - 28,
+            ellipsis: true,
+            lineBreak: false,
+          });
+      }
+
+      doc.restore();
+      return margin + headerHeight + 10;
+    };
+
+    const drawTableHeader = (y: number) => {
+      const headerRowH = 24;
+      doc.save();
+      doc.rect(margin, y, usableWidth, headerRowH).fill('#0F172A');
+      doc
+        .moveTo(margin, y + headerRowH)
+        .lineTo(margin + usableWidth, y + headerRowH)
+        .strokeColor('#F5B82E')
+        .lineWidth(1)
+        .stroke();
+
+      let x = margin;
+      for (const col of cols) {
+        doc
+          .fillColor('#F5B82E')
+          .font('Helvetica-Bold')
+          .fontSize(7.5)
+          .text(col.header.toUpperCase(), x + 5, y + 7, {
+            width: col.scaledWidth - 10,
+            align: col.align || 'left',
+            lineBreak: false,
+            ellipsis: true,
+          });
+        x += col.scaledWidth;
+      }
+      doc.restore();
+      return y + headerRowH;
+    };
+
+    let y = drawHeaderBanner(true);
+    y = drawTableHeader(y);
+
+    if (opts.rows.length === 0) {
+      doc
+        .fillColor('#64748B')
+        .font('Helvetica-Oblique')
+        .fontSize(10)
+        .text('No records matched the selected filters and export scope.', margin + 12, y + 20);
+    } else {
+      opts.rows.forEach((row, idx) => {
+        const cellTexts = cols.map((col) => {
+          const val = col.value(row, idx);
+          return val !== undefined && val !== null && val !== '' ? String(val) : '—';
+        });
+
+        doc.font('Helvetica').fontSize(7.8);
+        let maxTextHeight = 11;
+        cols.forEach((col, cIdx) => {
+          const h = doc.heightOfString(cellTexts[cIdx], {
+            width: Math.max(20, col.scaledWidth - 10),
+          });
+          if (h > maxTextHeight) maxTextHeight = h;
+        });
+        const rowHeight = Math.max(20, Math.ceil(maxTextHeight) + 10);
+
+        // Prevent splitting any single row across page boundaries
+        if (y + rowHeight > bottomLimit) {
+          doc.addPage({
+            size: 'A4',
+            layout: opts.landscape !== false ? 'landscape' : 'portrait',
+            margin: 32,
+          });
+          y = drawHeaderBanner(false);
+          y = drawTableHeader(y);
+        }
+
+        doc.save();
+        if (idx % 2 === 1) {
+          doc.rect(margin, y, usableWidth, rowHeight).fill('#F8FAFC');
+        } else {
+          doc.rect(margin, y, usableWidth, rowHeight).fill('#FFFFFF');
+        }
+        doc
+          .moveTo(margin, y + rowHeight)
+          .lineTo(margin + usableWidth, y + rowHeight)
+          .strokeColor('#E2E8F0')
+          .lineWidth(0.5)
+          .stroke();
+
+        let x = margin;
+        cols.forEach((col, cIdx) => {
+          doc
+            .fillColor('#0F172A')
+            .font('Helvetica')
+            .fontSize(7.8)
+            .text(cellTexts[cIdx], x + 5, y + 5, {
+              width: Math.max(20, col.scaledWidth - 10),
+              align: col.align || 'left',
+            });
+          x += col.scaledWidth;
+        });
+        doc.restore();
+
+        y += rowHeight;
+      });
+    }
+
+    // Add consistent page numbering & disclaimer footer to all pages
+    const range = doc.bufferedPageRange();
+    const totalPages = range.count;
+    for (let i = 0; i < totalPages; i++) {
+      doc.switchToPage(range.start + i);
+      const footY = doc.page.height - margin - 20;
+      doc.save();
+      doc
+        .moveTo(margin, footY - 4)
+        .lineTo(doc.page.width - margin, footY - 4)
+        .strokeColor('#CBD5E1')
+        .lineWidth(0.6)
+        .stroke();
+      doc
+        .fillColor('#64748B')
+        .font('Helvetica')
+        .fontSize(7.2)
+        .text(
+          'NAVRIX Sovereign Financial Gateway — Automated MySQL Ledger & Audit Report. Confidential.',
+          margin,
+          footY,
+          { width: doc.page.width - margin * 2 - 110, lineBreak: false },
+        );
+      doc
+        .fillColor('#0F172A')
+        .font('Helvetica-Bold')
+        .fontSize(7.5)
+        .text(`Page ${i + 1} of ${totalPages}`, doc.page.width - margin - 100, footY, {
+          width: 100,
+          align: 'right',
+          lineBreak: false,
+        });
+      doc.restore();
+    }
+
+    doc.end();
+  });
+}
+
+export function sendPdfResponse(res: Response, buffer: Buffer, filenamePrefix: string) {
+  const safePrefix = filenamePrefix.replace(/[^a-zA-Z0-9_-]/g, '-').toLowerCase();
+  const stamp = new Date().toISOString().replace(/[:T]/g, '-').slice(0, 16);
+  const filename = `${safePrefix}-${stamp}.pdf`;
+  res.setHeader('Content-Type', 'application/pdf');
+  res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+  res.setHeader('Content-Length', buffer.length.toString());
+  res.setHeader('Cache-Control', 'no-store');
+  return res.send(buffer);
+}

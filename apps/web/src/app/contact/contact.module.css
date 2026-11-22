@@ -1,11 +1,14 @@
-/* NAVRIX Institutional Relations & Onboarding Desk Page */
+/* ============================================================================
+ * NAVRIX — White-Canvas Institutional Contact Us & Relations Desk (Isolated)
+ * Consistent with NAVRIX About Us daylight styling + gold-navy identity.
+ * ============================================================================ */
 
 .pageRoot {
   min-height: 100dvh;
   display: flex;
   flex-direction: column;
-  background: var(--nv-bg);
-  color: var(--nv-text);
+  background: #ffffff;
+  color: #0b1324;
   font-family: var(--nv-font-sf);
   overflow-x: clip;
 }
@@ -13,307 +16,771 @@
 .mainContent {
   flex: 1;
   width: 100%;
+  background:
+    radial-gradient(ellipse 72% 400px at 85% 960px, rgba(245, 184, 46, 0.08), transparent 72%),
+    radial-gradient(ellipse 68% 400px at 10% 1650px, rgba(59, 130, 246, 0.05), transparent 70%),
+    linear-gradient(180deg, #ffffff 0%, #f8faff 48%, #ffffff 100%);
 }
 
-.container {
+.shell {
   width: 100%;
-  max-width: 1280px;
+  max-width: 1240px;
   margin: 0 auto;
   padding: 0 1.5rem;
 }
 
-.eyebrowPill {
+/* ---------- Shared Eyebrows & Headings ---------- */
+.eyebrowGold {
   display: inline-flex;
   align-items: center;
-  gap: 0.42rem;
-  padding: 0.32rem 0.78rem;
-  border-radius: 9999px;
-  font-size: 0.68rem;
-  font-weight: 800;
-  letter-spacing: 0.1em;
+  gap: 0.45rem;
+  padding: 0.32rem 0.85rem;
+  border-radius: 999px;
+  background: #fffbeb;
+  border: 1px solid rgba(217, 155, 22, 0.36);
+  color: #9a6507;
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
   text-transform: uppercase;
-  background: rgba(245, 184, 46, 0.1);
-  border: 1px solid rgba(245, 184, 46, 0.34);
-  color: var(--nv-gold);
-}
-
-.heroBlock {
-  padding: 2.5rem 0 3.25rem;
-  border-bottom: 1px solid var(--nv-border);
-  background:
-    radial-gradient(ellipse 70% 50% at 50% 0%, rgba(245, 184, 46, 0.12), transparent 65%),
-    var(--nv-bg);
-}
-
-.heroCenter {
-  max-width: 740px;
-  margin: 0 auto 2.25rem;
-  text-align: center;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 0.85rem;
-}
-
-.pageTitle {
-  margin: 0;
-  font-size: clamp(2rem, 3.6vw, 2.95rem);
-  font-weight: 800;
-  line-height: 1.1;
-  letter-spacing: -0.03em;
-}
-
-.pageSubtitle {
-  margin: 0;
-  font-size: 0.95rem;
-  line-height: 1.66;
-  color: var(--nv-text-muted);
-}
-
-/* 4 Specialized Desk Cards */
-.desksGrid {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 1rem;
-}
-
-.deskCard {
-  padding: 1.25rem;
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
-  gap: 0.75rem;
-}
-
-.deskSla {
-  font-size: 0.62rem;
-  font-weight: 800;
-  padding: 0.15rem 0.5rem;
-  border-radius: 9999px;
-  background: rgba(16, 185, 129, 0.12);
-  color: #10b981;
   width: fit-content;
 }
 
-.deskTitle {
+.sectionTitle {
+  margin: 0.55rem 0 0;
+  font-size: clamp(1.45rem, 2.2vw, 1.95rem);
+  font-weight: 700;
+  line-height: 1.18;
+  letter-spacing: -0.022em;
+  color: #0b1324;
+}
+
+.sectionCopy {
+  margin: 0.55rem 0 0;
   font-size: 0.92rem;
-  font-weight: 800;
-  color: var(--nv-text);
-  margin-top: 0.35rem;
+  line-height: 1.58;
+  color: #475569;
+}
+
+.goldHighlight {
+  background: linear-gradient(135deg, #f59e0b 0%, #d97706 48%, #f5b82e 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+/* ============================================================================
+ * 2. HERO SECTION — White Canvas + Mountain Panorama on Right
+ * ============================================================================ */
+.heroSection {
+  position: relative;
+  width: 100%;
+  min-height: 390px;
+  padding: 2.5rem 0 4.5rem;
+  display: flex;
+  align-items: center;
+  overflow: hidden;
+  background: linear-gradient(180deg, #ffffff 0%, #f8fafc 100%);
+}
+
+.heroMedia {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+}
+
+.heroImg {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: right center;
+  display: block;
+}
+
+.heroScrim {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  background:
+    linear-gradient(
+      90deg,
+      rgba(255, 255, 255, 0.98) 0%,
+      rgba(255, 255, 255, 0.93) 40%,
+      rgba(255, 255, 255, 0.46) 62%,
+      rgba(255, 255, 255, 0.04) 100%
+    ),
+    linear-gradient(
+      180deg,
+      rgba(255, 255, 255, 0.35) 0%,
+      transparent 25%,
+      rgba(255, 255, 255, 0.7) 100%
+    );
+}
+
+.heroCopy {
+  position: relative;
+  z-index: 2;
+  max-width: 600px;
+}
+
+.heroTitle {
+  margin: 0.9rem 0 0;
+  font-size: clamp(1.85rem, 3.1vw, 2.75rem);
+  font-weight: 700;
+  line-height: 1.12;
+  letter-spacing: -0.025em;
+  color: #0b1324;
+}
+
+.heroDesc {
+  margin: 0.9rem 0 0;
+  max-width: 530px;
+  font-size: clamp(0.94rem, 1.15vw, 1.04rem);
+  line-height: 1.6;
+  color: #475569;
+}
+
+.slaPill {
+  margin-top: 1.25rem;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  padding: 0.42rem 0.95rem;
+  border-radius: 999px;
+  background: #fffdf5;
+  border: 1px solid rgba(217, 155, 22, 0.45);
+  color: #78350f;
+  font-size: 0.78rem;
+  font-weight: 700;
+  box-shadow: 0 6px 16px -8px rgba(245, 184, 46, 0.32);
+}
+
+/* ============================================================================
+ * 3. SPECIALIZED CONTACT DESKS (4 CARDS OVERLAPPING HERO BASE)
+ * ============================================================================ */
+.desksSection {
+  position: relative;
+  z-index: 10;
+  margin-top: -2.4rem;
+  padding-bottom: 2.35rem;
+}
+
+.desksGrid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 1.05rem;
+  align-items: stretch;
+}
+
+.deskCard {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 1.3rem 1.2rem;
+  border-radius: 18px;
+  background: #ffffff;
+  border: 1px solid rgba(15, 23, 42, 0.08);
+  box-shadow:
+    0 18px 38px -20px rgba(15, 23, 42, 0.14),
+    0 2px 8px -3px rgba(15, 23, 42, 0.04);
+  transition:
+    transform 0.2s cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 0.2s ease,
+    box-shadow 0.2s ease;
+}
+
+.deskCard:hover {
+  transform: translateY(-3px);
+  border-color: rgba(245, 184, 46, 0.5);
+  box-shadow:
+    0 24px 44px -18px rgba(15, 23, 42, 0.18),
+    0 6px 16px -6px rgba(245, 184, 46, 0.16);
+}
+
+.deskIconBox {
+  width: 44px;
+  height: 44px;
+  border-radius: 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: linear-gradient(135deg, rgba(245, 184, 46, 0.18), rgba(245, 184, 46, 0.06));
+  border: 1px solid rgba(217, 155, 22, 0.34);
+  color: #b45309;
+  margin-bottom: 0.75rem;
+}
+
+.deskTitle {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 700;
+  color: #0b1324;
+  line-height: 1.25;
+}
+
+.deskSubtitle {
+  margin: 0.2rem 0 0;
+  font-size: 0.76rem;
+  font-weight: 600;
+  color: #9a6507;
 }
 
 .deskDesc {
-  margin: 0.25rem 0 0;
-  font-size: 0.76rem;
+  margin: 0.5rem 0 0;
+  font-size: 0.81rem;
   line-height: 1.5;
-  color: var(--nv-text-muted);
+  color: #475569;
 }
 
-.deskEmail {
-  font-size: 0.75rem;
-  font-weight: 700;
-  color: var(--nv-gold);
+.deskMailLink {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  padding: 0.55rem 0.78rem;
+  border-radius: 10px;
+  background: #fffbeb;
+  border: 1px solid rgba(217, 155, 22, 0.28);
+  color: #78350f;
+  font-size: 0.73rem;
+  font-weight: 600;
+  text-decoration: none;
   word-break: break-all;
+  transition:
+    background-color 0.16s ease,
+    border-color 0.16s ease;
 }
 
-.deskEmail:hover {
-  text-decoration: underline;
+.deskMailLink:hover {
+  background: #fef3c7;
+  border-color: rgba(217, 155, 22, 0.52);
 }
 
-/* Main Workspace Grid */
-.workspaceSection {
-  padding: 3.75rem 0;
-  border-bottom: 1px solid var(--nv-border);
-  background: var(--nv-bg-elevated);
+/* ============================================================================
+ * 4. INSTITUTIONAL INQUIRY FORM + RIGHT GLOBE CARD
+ * ============================================================================ */
+.formSection {
+  padding: 0.75rem 0 2.5rem;
+  scroll-margin-top: 90px;
 }
 
-.workspaceGrid {
+.formSplitGrid {
   display: grid;
-  grid-template-columns: 1.15fr 0.85fr;
-  gap: 1.75rem;
-  align-items: start;
+  grid-template-columns: minmax(0, 1.08fr) minmax(0, 0.92fr);
+  gap: 2.25rem;
+  align-items: center;
 }
 
 .formPanel {
-  border-radius: 20px;
-  padding: 2rem;
-  background: var(--nv-surface);
-  border: 1px solid var(--nv-border);
+  padding: 1.85rem 1.85rem;
+  border-radius: 22px;
+  background: #ffffff;
+  border: 1px solid rgba(15, 23, 42, 0.08);
+  box-shadow: 0 22px 48px -24px rgba(15, 23, 42, 0.14);
+}
+
+.formRows {
+  margin-top: 1.25rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.95rem;
 }
 
 .twoColFields {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 0.95rem;
+  gap: 0.9rem;
 }
 
 .fieldGroup {
   display: flex;
   flex-direction: column;
-  gap: 0.38rem;
-  margin-bottom: 0.95rem;
+  gap: 0.36rem;
 }
 
-.label {
-  font-size: 0.72rem;
-  font-weight: 800;
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
-  color: var(--nv-text-muted);
+.fieldLabel {
+  font-size: 0.76rem;
+  font-weight: 600;
+  color: #334155;
 }
 
-.input,
-.select,
-.textarea {
-  width: 100%;
-  padding: 0.68rem 0.85rem;
-  border-radius: 10px;
-  border: 1px solid var(--nv-border);
-  background: var(--nv-input-bg);
-  color: var(--nv-text);
-  font-size: 0.84rem;
-  outline: none;
-  transition: border-color 0.16s ease;
-}
-
-.input:focus,
-.select:focus,
-.textarea:focus {
-  border-color: var(--nv-gold);
-}
-
-.textarea {
-  min-height: 124px;
-  resize: vertical;
-}
-
-.sideCol {
+.inputWrap {
+  position: relative;
   display: flex;
-  flex-direction: column;
-  gap: 1.15rem;
+  align-items: center;
 }
 
-.sideCard {
-  border-radius: 18px;
-  padding: 1.45rem;
-  background: var(--nv-surface);
-  border: 1px solid var(--nv-border);
+.fieldIcon {
+  position: absolute;
+  left: 0.85rem;
+  color: #64748b;
+  pointer-events: none;
 }
 
-.corridorGrid {
+.inputControl,
+.selectControl {
+  width: 100%;
+  height: 44px;
+  padding: 0 0.9rem 0 2.45rem;
+  border-radius: 12px;
+  border: 1px solid rgba(15, 23, 42, 0.14);
+  background: #f8fafc;
+  color: #0b1324;
+  font-size: 0.86rem;
+  font-weight: 500;
+  outline: none;
+  transition:
+    border-color 0.16s ease,
+    background-color 0.16s ease,
+    box-shadow 0.16s ease;
+}
+
+.textareaControl {
+  width: 100%;
+  min-height: 112px;
+  padding: 0.78rem 0.9rem 0.78rem 2.45rem;
+  border-radius: 12px;
+  border: 1px solid rgba(15, 23, 42, 0.14);
+  background: #f8fafc;
+  color: #0b1324;
+  font-size: 0.86rem;
+  line-height: 1.5;
+  resize: vertical;
+  outline: none;
+  transition:
+    border-color 0.16s ease,
+    background-color 0.16s ease,
+    box-shadow 0.16s ease;
+}
+
+.inputControl:focus,
+.selectControl:focus,
+.textareaControl:focus {
+  background: #ffffff;
+  border-color: #d97706;
+  box-shadow: 0 0 0 3px rgba(245, 184, 46, 0.2);
+}
+
+.inputErrorBorder {
+  border-color: #dc2626 !important;
+  background: #fff5f5 !important;
+}
+
+.inlineFieldError {
+  font-size: 0.74rem;
+  font-weight: 600;
+  color: #dc2626;
+}
+
+.honeypotField {
+  position: absolute;
+  left: -9999px;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.submitBtn {
+  width: 100%;
+  min-height: 48px;
+  padding: 0.82rem 1.4rem;
+  border-radius: 12px;
+  border: 1px solid rgba(253, 224, 71, 0.48);
+  background: linear-gradient(135deg, #f8c846 0%, #f5b82e 52%, #e09f18 100%);
+  color: #081021;
+  font-size: 0.9rem;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.55rem;
+  cursor: pointer;
+  box-shadow: 0 12px 26px -10px rgba(245, 184, 46, 0.55);
+  transition:
+    transform 0.18s ease,
+    box-shadow 0.18s ease,
+    opacity 0.18s ease;
+}
+
+.submitBtn:hover:not(:disabled) {
+  transform: translateY(-2px);
+  box-shadow: 0 16px 32px -10px rgba(245, 184, 46, 0.65);
+}
+
+.submitBtn:disabled {
+  opacity: 0.72;
+  cursor: not-allowed;
+}
+
+.formErrorAlert {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.6rem;
+  padding: 0.78rem 0.95rem;
+  border-radius: 12px;
+  background: #fef2f2;
+  border: 1px solid rgba(220, 38, 38, 0.28);
+  color: #991b1b;
+  font-size: 0.82rem;
+  line-height: 1.45;
+}
+
+.ticketSuccessBox {
+  margin-top: 1.25rem;
+  padding: 1.35rem;
+  border-radius: 16px;
+  background: #ecfdf5;
+  border: 1px solid rgba(16, 185, 129, 0.34);
+  color: #064e3b;
+}
+
+/* Right Globe Artwork Frame */
+.globeVisualCard {
+  position: relative;
+  border-radius: 22px;
+  overflow: hidden;
+  aspect-ratio: 6 / 5;
+  background: #081021;
+  border: 1px solid rgba(15, 23, 42, 0.12);
+  box-shadow: 0 26px 52px -22px rgba(11, 20, 40, 0.36);
+}
+
+.globeArtworkImg {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.globeBottomOverlay {
+  position: absolute;
+  inset: auto 0 0 0;
+  padding: 2.2rem 1.35rem 1.25rem;
+  background: linear-gradient(180deg, transparent 0%, rgba(5, 10, 22, 0.88) 72%);
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.globeEmblemBadge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.65rem;
+  padding: 0.58rem 0.95rem;
+  border-radius: 14px;
+  background: rgba(8, 13, 25, 0.84);
+  border: 1px solid rgba(245, 184, 46, 0.45);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  color: #ffffff;
+}
+
+/* ============================================================================
+ * 5. GLOBAL CORRIDOR COVERAGE
+ * ============================================================================ */
+.corridorSection {
+  padding: 1.65rem 0 2.25rem;
+}
+
+.corridorGridWrap {
+  display: grid;
+  grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.3fr);
+  gap: 2.25rem;
+  align-items: center;
+}
+
+.corridorPillsGrid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 0.5rem;
-  margin-top: 0.85rem;
+  gap: 0.72rem;
 }
 
-.corridorChip {
-  padding: 0.55rem 0.7rem;
-  border-radius: 10px;
-  background: var(--nv-bg-elevated);
-  border: 1px solid var(--nv-border);
-  font-size: 0.74rem;
+.corridorPill {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 0.8rem 1rem;
+  border-radius: 13px;
+  background: #ffffff;
+  border: 1px solid rgba(15, 23, 42, 0.08);
+  box-shadow: 0 8px 20px -15px rgba(15, 23, 42, 0.14);
+  font-size: 0.84rem;
+  font-weight: 600;
+  color: #0b1324;
+}
+
+/* ============================================================================
+ * 6. INDEPENDENT ENTITY SUPPORT BANNER
+ * ============================================================================ */
+.entitySupportSection {
+  padding: 0.5rem 0 2.25rem;
+}
+
+.entitySupportCard {
+  padding: 1.35rem 1.55rem;
+  border-radius: 18px;
+  background: #fffdf6;
+  border: 1px solid rgba(217, 155, 22, 0.28);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1.25rem;
+}
+
+.entitySupportLeft {
+  display: flex;
+  align-items: flex-start;
+  gap: 1rem;
+  flex: 1 1 420px;
+}
+
+.entitySupportActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.7rem;
+}
+
+.btnGoldPill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.45rem;
+  padding: 0.72rem 1.3rem;
+  border-radius: 999px;
+  background: linear-gradient(135deg, #f8c846 0%, #f5b82e 55%, #e09f18 100%);
+  color: #081021;
+  font-size: 0.84rem;
   font-weight: 700;
+  text-decoration: none;
+  box-shadow: 0 10px 22px -10px rgba(245, 184, 46, 0.52);
+  transition: transform 0.18s ease;
 }
 
-@media (max-width: 1040px) {
+.btnGoldPill:hover {
+  transform: translateY(-2px);
+}
+
+.btnLightOutline {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.45rem;
+  padding: 0.72rem 1.25rem;
+  border-radius: 999px;
+  background: #ffffff;
+  border: 1px solid rgba(15, 23, 42, 0.16);
+  color: #0b1324;
+  font-size: 0.84rem;
+  font-weight: 600;
+  text-decoration: none;
+  transition:
+    border-color 0.16s ease,
+    background-color 0.16s ease;
+}
+
+.btnLightOutline:hover {
+  background: #f8fafc;
+  border-color: rgba(217, 155, 22, 0.45);
+}
+
+/* ============================================================================
+ * 7. SOVEREIGN WEALTH INFRASTRUCTURE CTA BANNER
+ * ============================================================================ */
+.ctaSection {
+  padding: 0.25rem 0 2.75rem;
+}
+
+.ctaBanner {
+  position: relative;
+  border-radius: 22px;
+  overflow: hidden;
+  padding: 2.2rem 2.35rem;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1.5rem;
+  background: #0b1428;
+  box-shadow: 0 24px 52px -22px rgba(11, 20, 40, 0.45);
+}
+
+.ctaBgImg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center 45%;
+  z-index: 0;
+}
+
+.ctaScrim {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  background: linear-gradient(
+    90deg,
+    rgba(8, 15, 32, 0.94) 0%,
+    rgba(13, 24, 48, 0.82) 52%,
+    rgba(30, 36, 48, 0.32) 100%
+  );
+}
+
+.ctaCopy {
+  position: relative;
+  z-index: 2;
+  max-width: 650px;
+}
+
+.ctaEyebrowDark {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.42rem;
+  padding: 0.3rem 0.85rem;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.65);
+  border: 1px solid rgba(245, 184, 46, 0.46);
+  color: #fde68a;
+  font-size: 0.7rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.ctaHeading {
+  margin: 0.6rem 0 0;
+  font-size: clamp(1.38rem, 2.15vw, 1.85rem);
+  font-weight: 700;
+  line-height: 1.2;
+  color: #ffffff;
+  letter-spacing: -0.02em;
+}
+
+.ctaDesc {
+  margin: 0.55rem 0 0;
+  font-size: 0.9rem;
+  line-height: 1.55;
+  color: rgba(241, 245, 249, 0.88);
+}
+
+.ctaActions {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.8rem;
+}
+
+.ctaDarkOutlineBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.45rem;
+  padding: 0.72rem 1.35rem;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.56);
+  border: 1px solid rgba(255, 255, 255, 0.34);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  color: #ffffff;
+  font-size: 0.84rem;
+  font-weight: 600;
+  text-decoration: none;
+  transition:
+    background-color 0.18s ease,
+    border-color 0.18s ease;
+}
+
+.ctaDarkOutlineBtn:hover {
+  background: rgba(15, 23, 42, 0.78);
+  border-color: rgba(245, 184, 46, 0.6);
+}
+
+/* ============================================================================
+ * RESPONSIVE BREAKPOINTS (Tablet <= 1080px | Mobile <= 767px | Small <= 480px)
+ * ============================================================================ */
+@media (max-width: 1080px) {
   .desksGrid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
-  .workspaceGrid {
+  .formSplitGrid,
+  .corridorGridWrap {
     grid-template-columns: 1fr;
+    gap: 1.75rem;
+  }
+
+  .globeVisualCard {
+    max-width: 680px;
+    margin: 0 auto;
+    width: 100%;
   }
 }
 
-@media (max-width: 640px) {
-  .pageRoot {
-    overflow-x: hidden;
+@media (max-width: 767px) {
+  .shell {
+    padding: 0 1rem;
   }
 
-  .container {
-    padding: 0 0.95rem;
-    box-sizing: border-box;
+  .heroSection {
+    min-height: 320px;
+    padding: 2rem 0 3.6rem;
   }
 
-  .heroBlock {
-    padding: 1.85rem 0 2.25rem;
+  .heroImg {
+    object-position: 78% center;
+    opacity: 0.45;
   }
 
-  .heroCenter {
-    margin-bottom: 1.5rem;
-    gap: 0.65rem;
-  }
-
-  .pageTitle {
-    font-size: clamp(1.65rem, 6.5vw, 2.25rem);
-    line-height: 1.16;
-    overflow-wrap: break-word;
-  }
-
-  .pageSubtitle {
-    font-size: 0.88rem;
-    line-height: 1.58;
-  }
-
-  .workspaceSection {
-    padding: 2.25rem 0;
-  }
-
-  .desksGrid {
-    grid-template-columns: 1fr;
-    gap: 0.75rem;
-  }
-
-  .deskCard {
-    padding: 1.1rem 1rem;
-    border-radius: 14px;
-    gap: 0.65rem;
-  }
-
-  .deskTitle {
-    font-size: 0.88rem;
-  }
-
-  .deskDesc {
-    font-size: 0.74rem;
-  }
-
-  .deskEmail {
-    font-size: 0.72rem;
-  }
-
+  .desksGrid,
   .twoColFields,
-  .corridorGrid {
+  .corridorPillsGrid {
     grid-template-columns: 1fr;
-    gap: 0.65rem;
   }
 
   .formPanel {
-    padding: 1.25rem 1rem;
-    border-radius: 16px;
+    padding: 1.3rem 1.15rem;
   }
 
-  .sideCard {
-    padding: 1.15rem 1rem;
-    border-radius: 16px;
+  .entitySupportCard,
+  .ctaBanner {
+    padding: 1.45rem 1.25rem;
   }
 
-  .input,
-  .select,
-  .textarea {
-    font-size: 16px; /* Prevents auto-zoom on iOS safari */
-    padding: 0.62rem 0.75rem;
+  .ctaActions,
+  .entitySupportActions {
+    width: 100%;
+  }
+
+  .ctaActions a,
+  .entitySupportActions a {
+    flex: 1 1 auto;
+    text-align: center;
   }
 }
 
-@media (max-width: 360px) {
-  .container {
-    padding: 0 0.75rem;
+@media (max-width: 480px) {
+  .heroTitle {
+    font-size: 1.65rem;
   }
 
-  .formPanel,
-  .sideCard {
-    padding: 1rem 0.8rem;
+  .ctaActions,
+  .entitySupportActions {
+    flex-direction: column;
+    align-items: stretch;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .deskCard,
+  .submitBtn,
+  .btnGoldPill {
+    transition: none !important;
   }
 }

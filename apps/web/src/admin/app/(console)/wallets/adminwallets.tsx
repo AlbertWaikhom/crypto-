@@ -3,17 +3,14 @@
 import * as React from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
-  AlertCircle,
   CheckCircle2,
+  ChevronDown,
   Coins,
-  Copy,
   Edit2,
-  ExternalLink,
-  Layers,
+  Lock,
   Plus,
   Power,
   Search,
-  ShieldCheck,
   Trash2,
   Wallet,
   X,
@@ -39,12 +36,128 @@ interface PlatformWalletItem {
   updatedAt: string;
 }
 
-const NETWORK_PRESETS = [
-  { label: 'BNB Smart Chain (BEP-20)', symbol: 'USDT', network: 'BEP20' },
-  { label: 'TRON (TRC-20)', symbol: 'USDT', network: 'TRC20' },
-  { label: 'Ethereum (ERC-20)', symbol: 'USDT', network: 'ERC20' },
-  { label: 'Bitcoin (BTC Native)', symbol: 'BTC', network: 'BTC' },
-  { label: 'Ethereum (ETH Native)', symbol: 'ETH', network: 'ETH' },
+interface WalletNetworkOption {
+  id: string;
+  label: string;
+  symbol: string;
+  network: string;
+  defaultMin: string;
+  defaultMax: string;
+  addressHint: string;
+  instructions: string;
+}
+
+const SUPPORTED_WALLET_OPTIONS: WalletNetworkOption[] = [
+  {
+    id: 'usdt-bep20',
+    label: 'USDT — BNB Smart Chain (BEP-20)',
+    symbol: 'USDT',
+    network: 'BEP20',
+    defaultMin: '10',
+    defaultMax: '100000',
+    addressHint: 'Enter 0x... BEP-20 address',
+    instructions:
+      'Transfer BEP-20 USDT over BNB Smart Chain (BSC). Funds are automatically detected and credited.',
+  },
+  {
+    id: 'usdt-trc20',
+    label: 'USDT — TRON Network (TRC-20)',
+    symbol: 'USDT',
+    network: 'TRC20',
+    defaultMin: '10',
+    defaultMax: '100000',
+    addressHint: 'Enter T... TRON TRC-20 address',
+    instructions:
+      'Send TRC-20 USDT strictly via the TRON network. Low network gas fees with rapid settlement.',
+  },
+  {
+    id: 'usdt-erc20',
+    label: 'USDT — Ethereum (ERC-20)',
+    symbol: 'USDT',
+    network: 'ERC20',
+    defaultMin: '10',
+    defaultMax: '100000',
+    addressHint: 'Enter 0x... Ethereum ERC-20 address',
+    instructions:
+      'Send USDT via Ethereum ERC-20 standard. Ensure adequate ETH is reserved in your outbound wallet for gas fees.',
+  },
+  {
+    id: 'usdc-bep20',
+    label: 'USDC — BNB Smart Chain (BEP-20)',
+    symbol: 'USDC',
+    network: 'BEP20',
+    defaultMin: '10',
+    defaultMax: '100000',
+    addressHint: 'Enter 0x... BEP-20 address',
+    instructions:
+      'Transfer BEP-20 USDC strictly over BNB Smart Chain (BSC). Verify network before dispatch.',
+  },
+  {
+    id: 'usdc-erc20',
+    label: 'USDC — Ethereum (ERC-20)',
+    symbol: 'USDC',
+    network: 'ERC20',
+    defaultMin: '10',
+    defaultMax: '100000',
+    addressHint: 'Enter 0x... Ethereum ERC-20 address',
+    instructions:
+      'Send USDC via Ethereum ERC-20 standard. Ensure adequate ETH is available for network gas fees.',
+  },
+  {
+    id: 'btc-native',
+    label: 'Bitcoin (BTC Native)',
+    symbol: 'BTC',
+    network: 'BTC',
+    defaultMin: '50',
+    defaultMax: '100000',
+    addressHint: 'Enter bc1..., 1..., or 3... BTC address',
+    instructions:
+      'Send Native Bitcoin (BTC) to this address. Requires 3 blockchain network confirmations.',
+  },
+  {
+    id: 'eth-native',
+    label: 'Ethereum (ETH Native)',
+    symbol: 'ETH',
+    network: 'ETH',
+    defaultMin: '50',
+    defaultMax: '100000',
+    addressHint: 'Enter 0x... Ethereum address',
+    instructions:
+      'Send native ETH directly to this receiving treasury address. Requires 12 network block confirmations.',
+  },
+  {
+    id: 'bnb-bep20',
+    label: 'BNB — BNB Smart Chain (BEP-20)',
+    symbol: 'BNB',
+    network: 'BEP20',
+    defaultMin: '10',
+    defaultMax: '100000',
+    addressHint: 'Enter 0x... BNB Smart Chain address',
+    instructions:
+      'Send native BNB over BNB Smart Chain (BEP-20). Do not dispatch via BEP-2 memo networks.',
+  },
+  {
+    id: 'sol-native',
+    label: 'Solana (SOL Native)',
+    symbol: 'SOL',
+    network: 'SOL',
+    defaultMin: '20',
+    defaultMax: '100000',
+    addressHint: 'Enter Solana base58 address',
+    instructions:
+      'Send native SOL strictly on the Solana network. Rapid finality confirmations apply.',
+  },
+  {
+    id: 'usdt-polygon',
+    label: 'USDT — Polygon (POS)',
+    symbol: 'USDT',
+    network: 'POLYGON',
+    defaultMin: '10',
+    defaultMax: '100000',
+    addressHint: 'Enter 0x... Polygon POS address',
+    instructions:
+      'Send USDT strictly via the Polygon POS network. Ensure adequate POL/MATIC for gas fees.',
+  },
 ];
 
 export default function AdminWalletsPage() {
@@ -54,13 +167,16 @@ export default function AdminWalletsPage() {
   const [editingWallet, setEditingWallet] = React.useState<PlatformWalletItem | null>(null);
 
   // Form State
-  const [formName, setFormName] = React.useState('');
-  const [formSymbol, setFormSymbol] = React.useState('USDT');
-  const [formNetwork, setFormNetwork] = React.useState('TRC20');
+  const [selectedOptionId, setSelectedOptionId] = React.useState('usdt-bep20');
+  const [formName, setFormName] = React.useState(SUPPORTED_WALLET_OPTIONS[0].label);
+  const [formSymbol, setFormSymbol] = React.useState(SUPPORTED_WALLET_OPTIONS[0].symbol);
+  const [formNetwork, setFormNetwork] = React.useState(SUPPORTED_WALLET_OPTIONS[0].network);
   const [formAddress, setFormAddress] = React.useState('');
-  const [formInstructions, setFormInstructions] = React.useState('');
-  const [formMin, setFormMin] = React.useState('10');
-  const [formMax, setFormMax] = React.useState('100000');
+  const [formInstructions, setFormInstructions] = React.useState(
+    SUPPORTED_WALLET_OPTIONS[0].instructions,
+  );
+  const [formMin, setFormMin] = React.useState(SUPPORTED_WALLET_OPTIONS[0].defaultMin);
+  const [formMax, setFormMax] = React.useState(SUPPORTED_WALLET_OPTIONS[0].defaultMax);
   const [formActive, setFormActive] = React.useState(true);
 
   const [feedback, setFeedback] = React.useState<{
@@ -68,10 +184,39 @@ export default function AdminWalletsPage() {
     message: string;
   } | null>(null);
 
-  const { data: wallets = [], isLoading } = useQuery({
+  const { data: wallets = [] } = useQuery({
     queryKey: ['admin-wallets'],
     queryFn: () => adminApi<PlatformWalletItem[]>('/admin/wallets'),
   });
+
+  // Include legacy wallet identity cleanly in dropdown when editing an older custom-named record
+  const walletDropdownOptions = React.useMemo<WalletNetworkOption[]>(() => {
+    if (!editingWallet) return SUPPORTED_WALLET_OPTIONS;
+    const exactMatch = SUPPORTED_WALLET_OPTIONS.find(
+      (opt) => opt.label.toLowerCase() === editingWallet.name.trim().toLowerCase(),
+    );
+    if (exactMatch) return SUPPORTED_WALLET_OPTIONS;
+
+    return [
+      {
+        id: 'legacy-existing',
+        label: editingWallet.name,
+        symbol: editingWallet.symbol.toUpperCase(),
+        network: editingWallet.network.toUpperCase(),
+        defaultMin: String(editingWallet.minDeposit),
+        defaultMax: String(editingWallet.maxDeposit),
+        addressHint: 'Enter receiving wallet address',
+        instructions: editingWallet.paymentInstructions || '',
+      },
+      ...SUPPORTED_WALLET_OPTIONS,
+    ];
+  }, [editingWallet]);
+
+  const activeOption = React.useMemo(
+    () =>
+      walletDropdownOptions.find((opt) => opt.id === selectedOptionId) || walletDropdownOptions[0],
+    [walletDropdownOptions, selectedOptionId],
+  );
 
   const saveMutation = useMutation({
     mutationFn: async () => {
@@ -146,22 +291,26 @@ export default function AdminWalletsPage() {
   });
 
   const openAddModal = () => {
+    const initial = SUPPORTED_WALLET_OPTIONS[0];
     setEditingWallet(null);
-    setFormName('USDT (TRON Network)');
-    setFormSymbol('USDT');
-    setFormNetwork('TRC20');
+    setSelectedOptionId(initial.id);
+    setFormName(initial.label);
+    setFormSymbol(initial.symbol);
+    setFormNetwork(initial.network);
     setFormAddress('');
-    setFormInstructions(
-      'Send TRC-20 USDT strictly via the TRON network. Low network gas fees with rapid settlement.',
-    );
-    setFormMin('10');
-    setFormMax('100000');
+    setFormInstructions(initial.instructions);
+    setFormMin(initial.defaultMin);
+    setFormMax(initial.defaultMax);
     setFormActive(true);
     setModalOpen(true);
   };
 
   const openEditModal = (w: PlatformWalletItem) => {
     setEditingWallet(w);
+    const exactMatch = SUPPORTED_WALLET_OPTIONS.find(
+      (opt) => opt.label.toLowerCase() === w.name.trim().toLowerCase(),
+    );
+    setSelectedOptionId(exactMatch ? exactMatch.id : 'legacy-existing');
     setFormName(w.name);
     setFormSymbol(w.symbol);
     setFormNetwork(w.network);
@@ -173,32 +322,24 @@ export default function AdminWalletsPage() {
     setModalOpen(true);
   };
 
-  const handleApplyPreset = (preset: (typeof NETWORK_PRESETS)[0]) => {
-    setFormName(preset.label);
-    setFormSymbol(preset.symbol);
-    setFormNetwork(preset.network);
-    if (preset.network === 'TRC20') {
-      setFormInstructions(
-        'Send TRC-20 USDT strictly via the TRON network. Low network gas fees with rapid settlement.',
-      );
-    } else if (preset.network === 'BEP20') {
-      setFormInstructions(
-        'Transfer BEP-20 USDT over BNB Smart Chain (BSC). Funds are automatically detected and credited.',
-      );
-    } else if (preset.network === 'ERC20') {
-      setFormInstructions(
-        'Send USDT via Ethereum ERC-20 standard. Ensure adequate ETH is reserved in your outbound wallet for gas fees.',
-      );
-    } else if (preset.network === 'BTC') {
-      setFormInstructions(
-        'Send Native Bitcoin (BTC) to this address. Requires 3 blockchain network confirmations.',
-      );
-      setFormMin('50');
-    } else if (preset.network === 'ETH') {
-      setFormInstructions(
-        'Send native ETH directly to this receiving treasury address. Requires 12 network block confirmations.',
-      );
-      setFormMin('50');
+  const handleSelectWalletOption = (optionId: string) => {
+    const option = walletDropdownOptions.find((opt) => opt.id === optionId);
+    if (!option) return;
+
+    setSelectedOptionId(option.id);
+    setFormName(option.label);
+    setFormSymbol(option.symbol);
+    setFormNetwork(option.network);
+
+    if (!editingWallet) {
+      setFormInstructions(option.instructions);
+      setFormMin(option.defaultMin);
+      setFormMax(option.defaultMax);
+    } else if (
+      !formInstructions.trim() ||
+      SUPPORTED_WALLET_OPTIONS.some((o) => o.instructions === formInstructions.trim())
+    ) {
+      setFormInstructions(option.instructions);
     }
   };
 
@@ -221,7 +362,9 @@ export default function AdminWalletsPage() {
     const norm = network.toUpperCase();
     if (norm.includes('TRC') || norm === 'TRON') return styles.badgeTRC20;
     if (norm.includes('BEP') || norm.includes('BSC')) return styles.badgeBEP20;
-    if (norm.includes('ERC')) return styles.badgeERC20;
+    if (norm.includes('ERC') || norm.includes('POLY') || norm.includes('SOL')) {
+      return styles.badgeERC20;
+    }
     if (norm === 'BTC') return styles.badgeBTC;
     if (norm === 'ETH') return styles.badgeETH;
     return styles.badgeBEP20;
@@ -231,19 +374,24 @@ export default function AdminWalletsPage() {
     <div className={styles.container}>
       {/* Header */}
       <div className={styles.header}>
-        <div>
+        <div className="min-w-0 flex-1">
           <h1 className={styles.headerTitle}>
-            <Wallet className="h-6 w-6 text-amber-400 shrink-0" />
+            <Wallet className="h-5 w-5 sm:h-6 sm:w-6 text-amber-400 shrink-0" />
             <span>Platform Receiving Wallets</span>
           </h1>
           <p className={styles.headerDesc}>
-            Manage multiple receiving wallet addresses across networks (USDT TRC20, BEP20, ERC20,
-            BTC, ETH). Only active wallets are presented to investors during investment and deposit
+            Manage multiple receiving wallet addresses across networks (USDT BEP20, TRC20, ERC20,
+            USDC, BTC, ETH). Only active wallets are presented to investors during deposit
             allocation.
           </p>
         </div>
 
-        <Button type="button" variant="gold" onClick={openAddModal} className="gap-2">
+        <Button
+          type="button"
+          variant="gold"
+          onClick={openAddModal}
+          className="w-full sm:w-auto justify-center gap-2 shrink-0"
+        >
           <Plus className="h-4 w-4" />
           Add Platform Wallet
         </Button>
@@ -257,8 +405,8 @@ export default function AdminWalletsPage() {
         </div>
         <div className={styles.statCard}>
           <div className={styles.statLabel}>Active for Users</div>
-          <div className="text-emerald-400 text-xl font-mono font-extrabold flex items-center gap-1.5">
-            <CheckCircle2 className="h-5 w-5" />
+          <div className="text-emerald-400 text-lg sm:text-xl font-mono font-extrabold flex items-center gap-1.5">
+            <CheckCircle2 className="h-4 w-4 sm:h-5 sm:w-5 shrink-0" />
             <span>{activeCount} Active</span>
           </div>
         </div>
@@ -268,7 +416,7 @@ export default function AdminWalletsPage() {
         </div>
         <div className={styles.statCard}>
           <div className={styles.statLabel}>Total Volume Handled</div>
-          <div className="text-amber-400 text-xl font-mono font-extrabold">
+          <div className="text-amber-400 text-lg sm:text-xl font-mono font-extrabold truncate">
             ${totalVolume.toLocaleString('en-US', { minimumFractionDigits: 2 })}
           </div>
         </div>
@@ -276,17 +424,17 @@ export default function AdminWalletsPage() {
 
       {feedback && (
         <div
-          className={`mb-5 rounded-xl border p-3.5 text-sm font-medium flex items-center justify-between gap-3 ${
+          className={`mb-5 rounded-xl border p-3 sm:p-3.5 text-xs sm:text-sm font-medium flex items-center justify-between gap-3 ${
             feedback.type === 'ok'
               ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
               : 'border-rose-500/40 bg-rose-500/10 text-rose-300'
           }`}
         >
-          <span>{feedback.message}</span>
+          <span className="min-w-0 break-words">{feedback.message}</span>
           <button
             type="button"
             onClick={() => setFeedback(null)}
-            className="text-xs underline hover:opacity-80"
+            className="text-xs underline hover:opacity-80 shrink-0"
           >
             Dismiss
           </button>
@@ -297,7 +445,7 @@ export default function AdminWalletsPage() {
       <section className={styles.card}>
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
           <h2 className="text-base sm:text-lg font-bold flex items-center gap-2">
-            <Coins className="h-5 w-5 text-amber-400" />
+            <Coins className="h-5 w-5 text-amber-400 shrink-0" />
             <span>Configured Payment Networks</span>
           </h2>
 
@@ -323,25 +471,27 @@ export default function AdminWalletsPage() {
             {filteredWallets.map((wallet) => (
               <div
                 key={wallet.id}
-                className={`rounded-2xl border p-4 sm:p-5 transition-all ${
+                className={`rounded-2xl border p-3.5 sm:p-5 transition-all ${
                   wallet.isActive
                     ? 'border-slate-700/80 bg-slate-900/70 hover:border-amber-500/40'
                     : 'border-slate-800 bg-slate-950/40 opacity-70'
                 }`}
               >
                 <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
-                  <div className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-2 mb-1.5">
-                      <span className="text-base font-bold text-white">{wallet.name}</span>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 mb-1.5">
+                      <span className="text-sm sm:text-base font-bold text-white break-words">
+                        {wallet.name}
+                      </span>
                       <span className={`${styles.networkBadge} ${getBadgeClass(wallet.network)}`}>
                         {wallet.network}
                       </span>
-                      <span className="font-mono text-xs px-2 py-0.5 rounded bg-slate-800 text-slate-300">
+                      <span className="font-mono text-[11px] sm:text-xs px-2 py-0.5 rounded bg-slate-800 text-slate-300">
                         {wallet.symbol}
                       </span>
                       {wallet.isActive ? (
                         <span className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-full border border-emerald-500/20">
-                          <CheckCircle2 className="h-3 w-3" />
+                          <CheckCircle2 className="h-3 w-3 shrink-0" />
                           Active (Visible to Users)
                         </span>
                       ) : (
@@ -351,19 +501,21 @@ export default function AdminWalletsPage() {
                       )}
                     </div>
 
-                    <div className="flex flex-wrap items-center gap-2 font-mono text-xs text-amber-300 mt-2 bg-slate-950/80 p-2.5 rounded-xl border border-slate-800">
-                      <span className="break-all font-semibold">{wallet.walletAddress}</span>
+                    <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[11px] sm:text-xs text-amber-300 mt-2 bg-slate-950/80 p-2.5 rounded-xl border border-slate-800">
+                      <span className="break-all font-semibold min-w-0 flex-1">
+                        {wallet.walletAddress}
+                      </span>
                       <CopyButton value={wallet.walletAddress} label="Copy" />
                     </div>
 
                     {wallet.paymentInstructions && (
-                      <div className="text-xs text-slate-400 mt-2.5 leading-relaxed">
+                      <div className="text-xs text-slate-400 mt-2.5 leading-relaxed break-words">
                         <strong className="text-slate-300">Instructions: </strong>
                         {wallet.paymentInstructions}
                       </div>
                     )}
 
-                    <div className="mt-2.5 flex flex-wrap items-center gap-4 text-xs text-slate-400">
+                    <div className="mt-2.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-400">
                       <span>
                         Min Deposit: <strong className="text-white">{wallet.minDeposit}</strong>{' '}
                         {wallet.symbol}
@@ -379,7 +531,7 @@ export default function AdminWalletsPage() {
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-2 shrink-0 self-end md:self-center pt-2 md:pt-0 border-t md:border-t-0 border-slate-800 w-full md:w-auto justify-end">
+                  <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 shrink-0 pt-2.5 md:pt-0 border-t md:border-t-0 border-slate-800 w-full md:w-auto justify-end">
                     <Button
                       type="button"
                       variant="outline"
@@ -390,7 +542,7 @@ export default function AdminWalletsPage() {
                           isActive: !wallet.isActive,
                         })
                       }
-                      className="text-xs gap-1.5"
+                      className="flex-1 sm:flex-initial justify-center text-xs gap-1.5"
                     >
                       <Power
                         className={`h-3.5 w-3.5 ${
@@ -405,7 +557,7 @@ export default function AdminWalletsPage() {
                       variant="outline"
                       size="sm"
                       onClick={() => openEditModal(wallet)}
-                      className="text-xs gap-1.5"
+                      className="flex-1 sm:flex-initial justify-center text-xs gap-1.5"
                     >
                       <Edit2 className="h-3.5 w-3.5" />
                       Edit
@@ -424,7 +576,7 @@ export default function AdminWalletsPage() {
                           deleteMutation.mutate(wallet.id);
                         }
                       }}
-                      className="text-xs gap-1.5 text-rose-300 hover:text-rose-200 border-rose-500/30 hover:border-rose-500/60"
+                      className="flex-1 sm:flex-initial justify-center text-xs gap-1.5 text-rose-300 hover:text-rose-200 border-rose-500/30 hover:border-rose-500/60"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
                       Remove
@@ -440,10 +592,16 @@ export default function AdminWalletsPage() {
       {/* Add / Edit Wallet Modal */}
       {modalOpen && (
         <div className={styles.modalBackdrop}>
-          <div className={styles.modalContent}>
-            <div className="flex items-center justify-between pb-3 border-b border-slate-800 mb-4">
-              <h2 className="text-lg font-bold text-white flex items-center gap-2">
-                <Wallet className="h-5 w-5 text-amber-400" />
+          <div
+            className={styles.modalContent}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="wallet-modal-title"
+          >
+            {/* Pinned Header */}
+            <div className={styles.modalHeader}>
+              <h2 id="wallet-modal-title" className={styles.modalTitle}>
+                <Wallet className="h-5 w-5 text-amber-400 shrink-0" />
                 <span>
                   {editingWallet ? 'Edit Platform Wallet' : 'Add New Platform Receiving Wallet'}
                 </span>
@@ -451,154 +609,202 @@ export default function AdminWalletsPage() {
               <button
                 type="button"
                 onClick={() => setModalOpen(false)}
-                className="text-slate-400 hover:text-white"
+                aria-label="Close wallet dialog"
+                className={styles.modalCloseBtn}
               >
                 <X className="h-5 w-5" />
               </button>
             </div>
-
-            {/* Quick Presets */}
-            {!editingWallet && (
-              <div className="mb-4">
-                <label className={styles.label}>Quick Presets</label>
-                <div className="flex flex-wrap gap-1.5">
-                  {NETWORK_PRESETS.map((preset) => (
-                    <button
-                      key={preset.network}
-                      type="button"
-                      onClick={() => handleApplyPreset(preset)}
-                      className="text-xs px-2.5 py-1 rounded-lg bg-slate-800/80 hover:bg-amber-400/10 hover:text-amber-300 border border-slate-700 transition-colors"
-                    >
-                      {preset.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
 
             <form
               onSubmit={(e) => {
                 e.preventDefault();
                 saveMutation.mutate();
               }}
-              className="space-y-3.5"
+              className={styles.modalForm}
             >
-              <div>
-                <label className={styles.label}>Wallet / Method Name</label>
-                <input
-                  type="text"
-                  required
-                  value={formName}
-                  onChange={(e) => setFormName(e.target.value)}
-                  placeholder="e.g. USDT (TRON Network)"
-                  className={styles.input}
-                />
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
+              {/* Scrollable Form Body */}
+              <div className={styles.modalBody}>
+                {/* Dropdown Selector replacing editable Quick Presets */}
                 <div>
-                  <label className={styles.label}>Asset Symbol</label>
-                  <input
-                    type="text"
-                    required
-                    value={formSymbol}
-                    onChange={(e) => setFormSymbol(e.target.value.toUpperCase())}
-                    placeholder="USDT, BTC, ETH"
-                    className={`${styles.input} font-mono`}
-                  />
-                </div>
-                <div>
-                  <label className={styles.label}>Network Identifier</label>
-                  <input
-                    type="text"
-                    required
-                    value={formNetwork}
-                    onChange={(e) => setFormNetwork(e.target.value.toUpperCase())}
-                    placeholder="TRC20, BEP20, ERC20"
-                    className={`${styles.input} font-mono`}
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className={styles.label}>Receiving Wallet Address</label>
-                <input
-                  type="text"
-                  required
-                  value={formAddress}
-                  onChange={(e) => setFormAddress(e.target.value.trim())}
-                  placeholder="Enter 0x..., T..., bc1... address"
-                  className={`${styles.input} font-mono`}
-                />
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className={styles.label}>Minimum Deposit</label>
-                  <input
-                    type="number"
-                    min="1"
-                    required
-                    value={formMin}
-                    onChange={(e) => setFormMin(e.target.value)}
-                    className={styles.input}
-                  />
-                </div>
-                <div>
-                  <label className={styles.label}>Maximum Deposit</label>
-                  <input
-                    type="number"
-                    min="1"
-                    required
-                    value={formMax}
-                    onChange={(e) => setFormMax(e.target.value)}
-                    className={styles.input}
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className={styles.label}>Payment Instructions for Users</label>
-                <textarea
-                  rows={2}
-                  value={formInstructions}
-                  onChange={(e) => setFormInstructions(e.target.value)}
-                  placeholder="Guidelines shown to users when sending funds (e.g. required network, minimum gas, confirmations)"
-                  className={`${styles.input} resize-none`}
-                />
-              </div>
-
-              <div className="flex items-center justify-between p-3 rounded-xl bg-slate-900 border border-slate-800">
-                <div>
-                  <div className="text-xs font-semibold text-white">Active Payment Method</div>
-                  <div className="text-[11px] text-slate-400">
-                    When active, investors can choose this payment method on deposit.
+                  <label htmlFor="wallet-network-select" className={styles.label}>
+                    Select Wallet / Payment Network
+                  </label>
+                  <div className={styles.selectWrap}>
+                    <select
+                      id="wallet-network-select"
+                      value={selectedOptionId}
+                      onChange={(e) => handleSelectWalletOption(e.target.value)}
+                      className={styles.selectInput}
+                    >
+                      {walletDropdownOptions.map((option) => (
+                        <option key={option.id} value={option.id}>
+                          {option.label}
+                        </option>
+                      ))}
+                    </select>
+                    <ChevronDown className={styles.selectChevron} aria-hidden="true" />
                   </div>
                 </div>
 
-                <label className="relative inline-flex cursor-pointer items-center">
+                {/* Disabled / Locked Wallet Name */}
+                <div>
+                  <div className={styles.labelRow}>
+                    <label htmlFor="wallet-method-name" className={styles.labelNoMargin}>
+                      Wallet / Method Name
+                    </label>
+                    <span className={styles.lockedBadge}>
+                      <Lock className="h-3 w-3" />
+                      <span>Locked to selected network</span>
+                    </span>
+                  </div>
                   <input
-                    type="checkbox"
-                    checked={formActive}
-                    onChange={(e) => setFormActive(e.target.checked)}
-                    className="peer sr-only"
+                    id="wallet-method-name"
+                    type="text"
+                    required
+                    disabled
+                    readOnly
+                    value={formName}
+                    className={`${styles.input} ${styles.inputDisabled}`}
                   />
-                  <div className="h-6 w-11 rounded-full bg-slate-800 peer-checked:bg-amber-500 peer-focus:ring-2 peer-focus:ring-amber-400/20 after:absolute after:top-[2px] after:left-[2px] after:h-5 after:w-5 after:rounded-full after:bg-white after:transition-all after:content-[''] peer-checked:after:translate-x-full peer-checked:after:border-white" />
-                </label>
+                </div>
+
+                {/* Disabled / Locked Symbol & Network Identifier */}
+                <div className="grid grid-cols-2 gap-2.5 sm:gap-3">
+                  <div>
+                    <label htmlFor="wallet-asset-symbol" className={styles.label}>
+                      Asset Symbol
+                    </label>
+                    <input
+                      id="wallet-asset-symbol"
+                      type="text"
+                      required
+                      disabled
+                      readOnly
+                      value={formSymbol}
+                      className={`${styles.input} ${styles.inputDisabled} font-mono`}
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="wallet-network-id" className={styles.label}>
+                      Network Identifier
+                    </label>
+                    <input
+                      id="wallet-network-id"
+                      type="text"
+                      required
+                      disabled
+                      readOnly
+                      value={formNetwork}
+                      className={`${styles.input} ${styles.inputDisabled} font-mono`}
+                    />
+                  </div>
+                </div>
+
+                {/* Receiving Address */}
+                <div>
+                  <label htmlFor="wallet-receiving-address" className={styles.label}>
+                    Receiving Wallet Address
+                  </label>
+                  <input
+                    id="wallet-receiving-address"
+                    type="text"
+                    required
+                    value={formAddress}
+                    onChange={(e) => setFormAddress(e.target.value.trim())}
+                    placeholder={activeOption?.addressHint || 'Enter 0x..., T..., bc1... address'}
+                    className={`${styles.input} font-mono`}
+                  />
+                </div>
+
+                {/* Min & Max Deposit */}
+                <div className="grid grid-cols-2 gap-2.5 sm:gap-3">
+                  <div>
+                    <label htmlFor="wallet-min-deposit" className={styles.label}>
+                      Minimum Deposit
+                    </label>
+                    <input
+                      id="wallet-min-deposit"
+                      type="number"
+                      min="1"
+                      required
+                      value={formMin}
+                      onChange={(e) => setFormMin(e.target.value)}
+                      className={styles.input}
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="wallet-max-deposit" className={styles.label}>
+                      Maximum Deposit
+                    </label>
+                    <input
+                      id="wallet-max-deposit"
+                      type="number"
+                      min="1"
+                      required
+                      value={formMax}
+                      onChange={(e) => setFormMax(e.target.value)}
+                      className={styles.input}
+                    />
+                  </div>
+                </div>
+
+                {/* Payment Instructions */}
+                <div>
+                  <label htmlFor="wallet-payment-instructions" className={styles.label}>
+                    Payment Instructions for Users
+                  </label>
+                  <textarea
+                    id="wallet-payment-instructions"
+                    rows={2}
+                    value={formInstructions}
+                    onChange={(e) => setFormInstructions(e.target.value)}
+                    placeholder="Guidelines shown to users when sending funds (e.g. required network, minimum gas, confirmations)"
+                    className={`${styles.input} resize-none`}
+                  />
+                </div>
               </div>
 
-              <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-slate-800">
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={() => setModalOpen(false)}
-                  disabled={saveMutation.isPending}
-                >
-                  Cancel
-                </Button>
-                <Button type="submit" variant="gold" isLoading={saveMutation.isPending}>
-                  {editingWallet ? 'Update Wallet' : 'Save & Publish Wallet'}
-                </Button>
+              {/* Pinned Footer so toggle & buttons stay visible on all screen sizes */}
+              <div className={styles.modalFooter}>
+                <div className="flex items-center justify-between gap-3 p-2.5 sm:p-3 rounded-xl bg-slate-900 border border-slate-800">
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold text-white">Active Payment Method</div>
+                    <div className="text-[11px] text-slate-400 leading-snug">
+                      When active, investors can choose this payment method on deposit.
+                    </div>
+                  </div>
+
+                  <label className="relative inline-flex cursor-pointer items-center shrink-0">
+                    <input
+                      type="checkbox"
+                      checked={formActive}
+                      onChange={(e) => setFormActive(e.target.checked)}
+                      className="peer sr-only"
+                    />
+                    <div className="h-6 w-11 rounded-full bg-slate-800 peer-checked:bg-amber-500 peer-focus:ring-2 peer-focus:ring-amber-400/20 after:absolute after:top-[2px] after:left-[2px] after:h-5 after:w-5 after:rounded-full after:bg-white after:transition-all after:content-[''] peer-checked:after:translate-x-full peer-checked:after:border-white" />
+                  </label>
+                </div>
+
+                <div className={styles.modalActions}>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => setModalOpen(false)}
+                    disabled={saveMutation.isPending}
+                    className="flex-1 sm:flex-initial justify-center"
+                  >
+                    Cancel
+                  </Button>
+                  <Button
+                    type="submit"
+                    variant="gold"
+                    isLoading={saveMutation.isPending}
+                    className="flex-1 sm:flex-initial justify-center"
+                  >
+                    {editingWallet ? 'Update Wallet' : 'Save & Publish Wallet'}
+                  </Button>
+                </div>
               </div>
             </form>
           </div>

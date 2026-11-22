@@ -7,6 +7,7 @@ import { AuditAction, isAdminRole, PublicUserDto } from '@navrix/types';
 import { passwordPolicySchema } from '@navrix/validation';
 import { PrismaService } from '../common/prisma.service';
 import { AppException } from '../common/errors/app.exception';
+import { getPendingDeletionStatus } from '../common/account-deletion';
 import { AuditService } from '../audit/audit.service';
 import {
   ChangePasswordDto,
@@ -142,8 +143,7 @@ export class AuthService {
       user: this.toPublicUser(createdUser),
       accessToken: tokens.accessToken,
       refreshToken: tokens.refreshToken,
-      verificationTokenPreview:
-        process.env.NODE_ENV !== 'production' ? rawVerifyToken : undefined,
+      verificationTokenPreview: process.env.NODE_ENV !== 'production' ? rawVerifyToken : undefined,
     };
   }
 
@@ -153,7 +153,23 @@ export class AuthService {
       where: { email: normalizedEmail },
     });
 
-    if (!user || !user.passwordHash) {
+    if (!user) {
+      throw new AppException(
+        'INVALID_CREDENTIALS',
+        'Invalid email or password.',
+        HttpStatus.UNAUTHORIZED,
+      );
+    }
+
+    if (user.status === UserStatus.DELETED || user.status === UserStatus.DELETION_PROCESSING) {
+      throw new AppException(
+        'ACCOUNT_PERMANENTLY_CLOSED',
+        'This account has been permanently closed.',
+        HttpStatus.FORBIDDEN,
+      );
+    }
+
+    if (!user.passwordHash) {
       throw new AppException(
         'INVALID_CREDENTIALS',
         'Invalid email or password.',
@@ -176,8 +192,7 @@ export class AuthService {
         where: { id: user.id },
         data: {
           failedLoginCount: nextCount,
-          lockedUntil:
-            nextCount >= 5 ? new Date(Date.now() + 15 * 60_000) : user.lockedUntil,
+          lockedUntil: nextCount >= 5 ? new Date(Date.now() + 15 * 60_000) : user.lockedUntil,
         },
       });
       throw new AppException(
@@ -191,6 +206,13 @@ export class AuthService {
       throw new AppException(
         'ACCOUNT_SUSPENDED',
         'Your account is suspended. Please contact support.',
+        HttpStatus.FORBIDDEN,
+      );
+    }
+    if (user.status === UserStatus.ADMIN_TERMINATED) {
+      throw new AppException(
+        'ACCOUNT_ADMIN_TERMINATED',
+        'Your account access has been terminated by platform administration.',
         HttpStatus.FORBIDDEN,
       );
     }
@@ -211,6 +233,30 @@ export class AuthService {
         lastLoginAt: new Date(),
       },
     });
+
+    if (
+      user.status === UserStatus.PENDING_DELETION ||
+      user.status === UserStatus.AWAITING_SETTLEMENT
+    ) {
+      const delStatus = await getPendingDeletionStatus(this.prisma, user.id);
+      if (delStatus.accountStatus === UserStatus.DELETED) {
+        throw new AppException(
+          'ACCOUNT_PERMANENTLY_CLOSED',
+          'Your recovery period has expired and this account has been permanently closed.',
+          HttpStatus.FORBIDDEN,
+        );
+      }
+      const recTokens = await this.issueSessionTokens(user, meta, undefined, 'RECOVERY_ONLY');
+      return {
+        user: {
+          ...this.toPublicUser(user),
+          status: delStatus.accountStatus as unknown as PublicUserDto['status'],
+        },
+        accessToken: recTokens.accessToken,
+        refreshToken: recTokens.refreshToken,
+        accountDeletion: delStatus,
+      };
+    }
 
     if (isAdminRole(user.role)) {
       await this.auditService.record({
@@ -256,9 +302,7 @@ export class AuthService {
       }
 
       const verifyRes = await fetch(
-        `https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(
-          dto.idToken,
-        )}`,
+        `https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(dto.idToken)}`,
       );
       if (!verifyRes.ok) {
         throw new AppException(
@@ -357,6 +401,20 @@ export class AuthService {
           HttpStatus.FORBIDDEN,
         );
       }
+      if (user.status === UserStatus.ADMIN_TERMINATED) {
+        throw new AppException(
+          'ACCOUNT_ADMIN_TERMINATED',
+          'Your account access has been terminated by platform administration.',
+          HttpStatus.FORBIDDEN,
+        );
+      }
+      if (user.status === UserStatus.DELETED || user.status === UserStatus.DELETION_PROCESSING) {
+        throw new AppException(
+          'ACCOUNT_PERMANENTLY_CLOSED',
+          'This account has been permanently closed.',
+          HttpStatus.FORBIDDEN,
+        );
+      }
       if (dto.requireAdmin && !isAdminRole(user.role)) {
         throw new AppException(
           'ADMIN_ACCESS_DENIED',
@@ -389,6 +447,30 @@ export class AuthService {
         userAgent: meta.userAgent,
         requestId: meta.requestId,
       });
+    }
+
+    if (
+      user.status === UserStatus.PENDING_DELETION ||
+      user.status === UserStatus.AWAITING_SETTLEMENT
+    ) {
+      const delStatus = await getPendingDeletionStatus(this.prisma, user.id);
+      if (delStatus.accountStatus === UserStatus.DELETED) {
+        throw new AppException(
+          'ACCOUNT_PERMANENTLY_CLOSED',
+          'Your recovery period has expired and this account has been permanently closed.',
+          HttpStatus.FORBIDDEN,
+        );
+      }
+      const recTokens = await this.issueSessionTokens(user, meta, undefined, 'RECOVERY_ONLY');
+      return {
+        user: {
+          ...this.toPublicUser(user),
+          status: delStatus.accountStatus as unknown as PublicUserDto['status'],
+        },
+        accessToken: recTokens.accessToken,
+        refreshToken: recTokens.refreshToken,
+        accountDeletion: delStatus,
+      };
     }
 
     const tokens = await this.issueSessionTokens(user, meta);
@@ -444,9 +526,22 @@ export class AuthService {
     }
 
     if (session.user.status === UserStatus.SUSPENDED) {
+      throw new AppException('ACCOUNT_SUSPENDED', 'Account is suspended.', HttpStatus.FORBIDDEN);
+    }
+    if (session.user.status === UserStatus.ADMIN_TERMINATED) {
       throw new AppException(
-        'ACCOUNT_SUSPENDED',
-        'Account is suspended.',
+        'ACCOUNT_ADMIN_TERMINATED',
+        'Your account access has been terminated by platform administration.',
+        HttpStatus.FORBIDDEN,
+      );
+    }
+    if (
+      session.user.status === UserStatus.DELETED ||
+      session.user.status === UserStatus.DELETION_PROCESSING
+    ) {
+      throw new AppException(
+        'ACCOUNT_PERMANENTLY_CLOSED',
+        'This account has been permanently closed.',
         HttpStatus.FORBIDDEN,
       );
     }
@@ -456,15 +551,22 @@ export class AuthService {
       data: { revokedAt: new Date() },
     });
 
+    const isPendingScope =
+      session.user.status === UserStatus.PENDING_DELETION ||
+      session.user.status === UserStatus.AWAITING_SETTLEMENT;
     const tokens = await this.issueSessionTokens(
       session.user,
       meta,
       session.familyId,
+      isPendingScope ? 'RECOVERY_ONLY' : 'FULL',
     );
     return {
       user: this.toPublicUser(session.user),
       accessToken: tokens.accessToken,
       refreshToken: tokens.refreshToken,
+      ...(isPendingScope
+        ? { accountDeletion: await getPendingDeletionStatus(this.prisma, session.user.id) }
+        : {}),
     };
   }
 
@@ -491,8 +593,7 @@ export class AuthService {
 
     if (user) {
       const rawToken = crypto.randomBytes(32).toString('hex');
-      devTokenPreview =
-        process.env.NODE_ENV !== 'production' ? rawToken : undefined;
+      devTokenPreview = process.env.NODE_ENV !== 'production' ? rawToken : undefined;
       await this.prisma.authToken.create({
         data: {
           userId: user.id,
@@ -642,15 +743,17 @@ export class AuthService {
     return { revoked: true };
   }
 
-  private async issueSessionTokens(
+  public async issueSessionTokens(
     user: { id: string; publicUid: string; role: string },
     meta: RequestContextMeta,
     existingFamilyId?: string,
+    scope: 'FULL' | 'RECOVERY_ONLY' = 'FULL',
   ) {
     const accessToken = await this.jwtService.signAsync({
       sub: user.id,
       uid: user.publicUid,
       role: user.role,
+      scope,
     });
 
     const rawRefreshToken = crypto.randomBytes(48).toString('hex');
@@ -670,4 +773,3 @@ export class AuthService {
     return { accessToken, refreshToken: rawRefreshToken };
   }
 }
-

@@ -1,21 +1,11 @@
-import {
-  Body,
-  Controller,
-  Get,
-  Injectable,
-  Module,
-  Patch,
-  Put,
-  UseGuards,
-} from '@nestjs/common';
+import { Body, Controller, Get, Injectable, Module, Patch, Put, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { IsBoolean, IsOptional, IsString, MaxLength, MinLength } from 'class-validator';
 import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
-import {
-  AuthenticatedUser,
-  CurrentUser,
-} from '../common/decorators/current-user.decorator';
+import { AuthenticatedUser, CurrentUser } from '../common/decorators/current-user.decorator';
 import { PrismaService } from '../common/prisma.service';
+import { getPendingDeletionStatus } from '../common/account-deletion';
+import { UserStatus } from '@navrix/database';
 
 export class UpdateProfileDto {
   @IsOptional()
@@ -83,8 +73,14 @@ export class UsersService {
       emailVerified: user.emailVerified,
       avatarUrl: user.avatarUrl,
       twoFactorEnabled: user.twoFactorEnabled,
+      hasPassword: Boolean(user.passwordHash),
       lastLoginAt: user.lastLoginAt,
       createdAt: user.createdAt,
+      accountDeletion:
+        user.status === UserStatus.PENDING_DELETION ||
+        user.status === UserStatus.AWAITING_SETTLEMENT
+          ? await getPendingDeletionStatus(this.prisma, user.id)
+          : null,
       compliance: user.complianceProfile
         ? {
             kycStatus: user.complianceProfile.kycStatus,
@@ -94,8 +90,7 @@ export class UsersService {
             termsAcceptedAt: user.complianceProfile.termsAcceptedAt,
             privacyAcceptedAt: user.complianceProfile.privacyAcceptedAt,
             riskDisclosureAcceptedAt: user.complianceProfile.riskDisclosureAcceptedAt,
-            investmentAgreementAcceptedAt:
-              user.complianceProfile.investmentAgreementAcceptedAt,
+            investmentAgreementAcceptedAt: user.complianceProfile.investmentAgreementAcceptedAt,
           }
         : null,
     };
@@ -114,9 +109,7 @@ export class UsersService {
 
   async updateCompliance(userId: string, dto: UpdateComplianceDto) {
     const now = new Date();
-    const maskedTax = dto.taxIdNumber
-      ? `***-${dto.taxIdNumber.trim().slice(-4)}`
-      : undefined;
+    const maskedTax = dto.taxIdNumber ? `***-${dto.taxIdNumber.trim().slice(-4)}` : undefined;
 
     await this.prisma.complianceProfile.upsert({
       where: { userId },
@@ -129,9 +122,7 @@ export class UsersService {
         ...(dto.acceptTerms ? { termsAcceptedAt: now } : {}),
         ...(dto.acceptPrivacyPolicy ? { privacyAcceptedAt: now } : {}),
         ...(dto.acceptRiskDisclosure ? { riskDisclosureAcceptedAt: now } : {}),
-        ...(dto.acceptInvestmentAgreement
-          ? { investmentAgreementAcceptedAt: now }
-          : {}),
+        ...(dto.acceptInvestmentAgreement ? { investmentAgreementAcceptedAt: now } : {}),
       },
       create: {
         userId,
@@ -164,22 +155,15 @@ export class UsersController {
 
   @Patch('me')
   @ApiOperation({ summary: 'Update authenticated user profile fields' })
-  async updateMe(
-    @CurrentUser() user: AuthenticatedUser,
-    @Body() dto: UpdateProfileDto,
-  ) {
+  async updateMe(@CurrentUser() user: AuthenticatedUser, @Body() dto: UpdateProfileDto) {
     return this.usersService.updateProfile(user.id, dto);
   }
 
   @Put('me/compliance')
   @ApiOperation({
-    summary:
-      'Update configurable compliance placeholders (Country, Tax Residency, Disclosures)',
+    summary: 'Update configurable compliance placeholders (Country, Tax Residency, Disclosures)',
   })
-  async updateCompliance(
-    @CurrentUser() user: AuthenticatedUser,
-    @Body() dto: UpdateComplianceDto,
-  ) {
+  async updateCompliance(@CurrentUser() user: AuthenticatedUser, @Body() dto: UpdateComplianceDto) {
     return this.usersService.updateCompliance(user.id, dto);
   }
 }
@@ -190,4 +174,3 @@ export class UsersController {
   exports: [UsersService],
 })
 export class UsersModule {}
-

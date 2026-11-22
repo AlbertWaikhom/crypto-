@@ -4,7 +4,6 @@ import { Routes, Route, Navigate, useParams } from 'react-router-dom';
 // Public Pages
 import HomePage from './app/landingpage/landingpage';
 import AboutPage from './app/about/about';
-import EcosystemPage from './app/ecosystem/ecosystem';
 import ContactPage from './app/contact/contact';
 import TermsConditionsPage from './app/terms-conditions/terms-conditions';
 import RiskDisclosurePage from './app/risk-disclosure/risk-disclosure';
@@ -30,6 +29,7 @@ import NotificationsPage from './app/(portal)/notifications/notifications';
 import ProfilePage from './app/(portal)/profile/profile';
 import SecurityPage from './app/(portal)/security/security';
 import ReferralsPage from './app/(portal)/referrals/referrals';
+import AccountDeletionPendingPage from './app/account-deletion-pending/AccountDeletionPendingPage';
 
 // Unified Admin & Master Command Console (Merged onto Port 3000)
 import { AdminShell } from './admin/components/AdminShell';
@@ -41,6 +41,7 @@ import AdminWithdrawalsPage from './admin/app/(console)/withdrawals/adminwithdra
 import AdminUsersPage from './admin/app/(console)/users/adminuserslist';
 import AdminReferralsPage from './admin/app/(console)/referrals/adminreferrals';
 import AdminInvestmentsPage from './admin/app/(console)/investments/admininvestments';
+import AdminVaultsPage from './admin/app/(console)/vaults/adminvaults';
 import AdminLedgerPage from './admin/app/(console)/ledger/adminledger';
 import AdminUsersManagementPage from './admin/app/(console)/admin-users/adminusers';
 import AuditLogsPage from './admin/app/(console)/audit-logs/auditlogs';
@@ -48,6 +49,8 @@ import BlockchainTransactionsPage from './admin/app/(console)/blockchain-transac
 import AdminSettingsPage from './admin/app/(console)/settings/adminsettings';
 import AdminInterestPage from './admin/app/(console)/interest/admininterest';
 import AdminWalletsPage from './admin/app/(console)/wallets/adminwallets';
+import AdminAccountDeletionsPage from './admin/app/(console)/account-deletions/adminaccountdeletions';
+import AdminTerminationsPage from './admin/app/(console)/terminations/adminterminations';
 
 function PortalLayout({ children }) {
   return <PortalShell>{children}</PortalShell>;
@@ -68,7 +71,6 @@ export default function App() {
       {/* Public Pages */}
       <Route path="/" element={<HomePage />} />
       <Route path="/about" element={<AboutPage />} />
-      <Route path="/ecosystem" element={<EcosystemPage />} />
       <Route path="/contact" element={<ContactPage />} />
       <Route path="/terms-conditions" element={<TermsConditionsPage />} />
       <Route path="/risk-disclosure" element={<RiskDisclosurePage />} />
@@ -84,6 +86,7 @@ export default function App() {
       <Route path="/auth/callback" element={<AuthCallbackPage />} />
       <Route path="/auth/google/callback" element={<AuthCallbackPage />} />
       <Route path="/auth/google/select-account" element={<GoogleSelectAccountPage />} />
+      <Route path="/account-deletion-pending" element={<AccountDeletionPendingPage />} />
 
       {/* Customer Portal Pages */}
       <Route
@@ -259,6 +262,14 @@ export default function App() {
         }
       />
       <Route
+        path="/admin/vaults"
+        element={
+          <AdminConsoleLayout>
+            <AdminVaultsPage />
+          </AdminConsoleLayout>
+        }
+      />
+      <Route
         path="/admin/interest"
         element={
           <AdminConsoleLayout>
@@ -311,6 +322,22 @@ export default function App() {
         element={
           <AdminConsoleLayout>
             <AdminWalletsPage />
+          </AdminConsoleLayout>
+        }
+      />
+      <Route
+        path="/admin/account-deletions"
+        element={
+          <AdminConsoleLayout>
+            <AdminAccountDeletionsPage />
+          </AdminConsoleLayout>
+        }
+      />
+      <Route
+        path="/admin/terminations"
+        element={
+          <AdminConsoleLayout>
+            <AdminTerminationsPage />
           </AdminConsoleLayout>
         }
       />

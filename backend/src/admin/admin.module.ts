@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
   Module,
   Param,
@@ -9,6 +10,7 @@ import {
   Put,
   Query,
   Req,
+  Res,
   UseGuards,
 } from '@nestjs/common';
 import {
@@ -29,19 +31,13 @@ import {
   MinLength,
 } from 'class-validator';
 import { Type } from 'class-transformer';
-import type { Request } from 'express';
-import {
-  InterestCalculationModel,
-  UserRole as PrismaUserRole,
-} from '@navrix/database';
+import type { Request, Response } from 'express';
+import { InterestCalculationModel, UserRole as PrismaUserRole } from '@navrix/database';
 import { UserRole } from '@navrix/types';
 import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
 import { RolesGuard } from '../common/guards/roles.guard';
 import { Roles } from '../common/decorators/roles.decorator';
-import {
-  AuthenticatedUser,
-  CurrentUser,
-} from '../common/decorators/current-user.decorator';
+import { AuthenticatedUser, CurrentUser } from '../common/decorators/current-user.decorator';
 import { AuditService } from '../audit/audit.service';
 import { DepositsModule } from '../deposits/deposits.module';
 import { AdminService } from './admin.service';
@@ -76,12 +72,27 @@ export class CreateInterestDto {
   @IsString()
   @MaxLength(300)
   description?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsBoolean()
+  allowPolicyOverride?: boolean;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(300)
+  overrideReason?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsBoolean()
+  sendEmail?: boolean;
 }
 
 export class CompleteWithdrawalDto {
   @ApiProperty({
-    example:
-      '0x8888888888888888888888888888888888888888888888888888888888888801',
+    example: '0x8888888888888888888888888888888888888888888888888888888888888801',
   })
   @IsString()
   transactionHash!: string;
@@ -139,8 +150,25 @@ export class UpsertPlanDto {
   @ApiProperty({ example: 5 })
   @Type(() => Number)
   @IsNumber()
-  @IsPositive()
   interestRate!: number;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  indicativeMinRate?: number;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  indicativeMaxRate?: number;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  maxCumulativeYieldRate?: number;
 
   @ApiProperty({ example: 'MONTHLY' })
   @IsString()
@@ -155,7 +183,6 @@ export class UpsertPlanDto {
   @ApiProperty({ example: 50 })
   @Type(() => Number)
   @IsNumber()
-  @IsPositive()
   minAmount!: number;
 
   @ApiProperty({ example: 50000 })
@@ -166,8 +193,44 @@ export class UpsertPlanDto {
 
   @ApiPropertyOptional()
   @IsOptional()
+  @IsString()
+  supportedAssets?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  supportedNetworks?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  yieldCreditPolicy?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  minProfitWithdrawal?: number;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  termsText?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
   @IsBoolean()
   isActive?: boolean;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsBoolean()
+  isPaused?: boolean;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsBoolean()
+  isArchived?: boolean;
 }
 
 @ApiTags('Admin & Master Admin')
@@ -186,9 +249,7 @@ export class AdminController {
     return {
       adminId: user.id,
       adminRole: user.role,
-      ipAddress:
-        (req.headers['x-forwarded-for'] as string)?.split(',')[0]?.trim() ||
-        req.ip,
+      ipAddress: (req.headers['x-forwarded-for'] as string)?.split(',')[0]?.trim() || req.ip,
       userAgent: req.headers['user-agent'],
       requestId: rawId ? String(rawId) : undefined,
     };
@@ -222,16 +283,18 @@ export class AdminController {
   }
 
   @Get('users')
-  @ApiOperation({ summary: 'List all platform users and wallet summaries' })
-  async getUsers() {
-    return this.adminService.listUsers(false);
+  @ApiOperation({
+    summary: 'List all platform users and wallet summaries (paginated + PDF export)',
+  })
+  async getUsers(@Req() req: Request, @Res({ passthrough: true }) res: Response) {
+    return this.adminService.listUsers(false, req.query as Record<string, unknown>, res);
   }
 
   @Get('admin-users')
   @Roles(UserRole.SUPER_ADMIN, UserRole.MASTER_ADMIN)
   @ApiOperation({ summary: 'List all administrative staff accounts' })
-  async getAdminUsers() {
-    return this.adminService.listUsers(true);
+  async getAdminUsers(@Req() req: Request) {
+    return this.adminService.listUsers(true, req.query as Record<string, unknown>);
   }
 
   @Patch('users/:uid/status')
@@ -242,11 +305,7 @@ export class AdminController {
     @Body() body: { status: 'ACTIVE' | 'SUSPENDED' },
     @Req() req: Request,
   ) {
-    return this.adminService.updateUserStatus(
-      uid,
-      body.status,
-      this.buildMeta(user, req),
-    );
+    return this.adminService.updateUserStatus(uid, body.status, this.buildMeta(user, req));
   }
 
   @Patch('users/:uid/role')
@@ -258,17 +317,15 @@ export class AdminController {
     @Body() body: { role: PrismaUserRole },
     @Req() req: Request,
   ) {
-    return this.adminService.updateUserRole(
-      uid,
-      body.role,
-      this.buildMeta(user, req),
-    );
+    return this.adminService.updateUserRole(uid, body.role, this.buildMeta(user, req));
   }
 
   @Get('deposits')
-  @ApiOperation({ summary: 'List all deposits across users for admin queue' })
-  async getDeposits(@Query('status') status?: string) {
-    return this.adminService.listDeposits(status);
+  @ApiOperation({
+    summary: 'List all deposits across users for admin queue (paginated + PDF export)',
+  })
+  async getDeposits(@Req() req: Request, @Res({ passthrough: true }) res: Response) {
+    return this.adminService.listDeposits(req.query as Record<string, unknown>, res);
   }
 
   @Get('deposits/:id')
@@ -311,21 +368,32 @@ export class AdminController {
     @Body() dto: RejectReasonDto,
     @Req() req: Request,
   ) {
-    return this.adminService.rejectDeposit(
-      id,
-      dto.reason,
-      this.buildMeta(user, req),
-    );
+    return this.adminService.rejectDeposit(id, dto.reason, this.buildMeta(user, req));
   }
 
   @Get('investments')
-  @ApiOperation({ summary: 'List all customer investment records' })
-  async getInvestments() {
-    return this.adminService.listInvestments();
+  @ApiOperation({ summary: 'List all customer investment records (paginated + PDF export)' })
+  async getInvestments(@Req() req: Request, @Res({ passthrough: true }) res: Response) {
+    return this.adminService.listInvestments(req.query as Record<string, unknown>, res);
+  }
+
+  @Get('interest-records')
+  @ApiOperation({
+    summary: 'List platform-wide yield distribution history (paginated + PDF export)',
+  })
+  async getInterestRecords(@Req() req: Request, @Res({ passthrough: true }) res: Response) {
+    return this.adminService.listInterestRecords(req.query as Record<string, unknown>, res);
+  }
+
+  @Get('investment-plans')
+  @ApiOperation({
+    summary: 'List configurable investment vault plans with live allocation telemetry',
+  })
+  async listPlans(@Query('includeArchived') includeArchived?: string) {
+    return this.adminService.listInvestmentPlans(includeArchived === 'true');
   }
 
   @Post('investment-plans')
-  @Roles(UserRole.SUPER_ADMIN, UserRole.MASTER_ADMIN)
   @ApiOperation({ summary: 'Create or update a configurable investment interest plan' })
   async upsertPlan(
     @CurrentUser() user: AuthenticatedUser,
@@ -333,6 +401,71 @@ export class AdminController {
     @Req() req: Request,
   ) {
     return this.adminService.upsertInvestmentPlan(dto, this.buildMeta(user, req));
+  }
+
+  @Put('investment-plans/:code')
+  @ApiOperation({ summary: 'Update an existing vault plan by code' })
+  async updatePlan(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('code') code: string,
+    @Body() dto: UpsertPlanDto,
+    @Req() req: Request,
+  ) {
+    return this.adminService.upsertInvestmentPlan({ ...dto, code }, this.buildMeta(user, req));
+  }
+
+  @Patch('investment-plans/:code/status')
+  @ApiOperation({ summary: 'Toggle vault plan active/paused/archived status' })
+  async updatePlanStatus(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('code') code: string,
+    @Body() body: { isActive?: boolean; isPaused?: boolean; isArchived?: boolean },
+    @Req() req: Request,
+  ) {
+    return this.adminService.updateInvestmentPlanStatus(code, body, this.buildMeta(user, req));
+  }
+
+  @Delete('investment-plans/:code')
+  @ApiOperation({ summary: 'Archive or remove an unused vault plan' })
+  async deletePlan(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('code') code: string,
+    @Query('hard') hard: string | undefined,
+    @Req() req: Request,
+  ) {
+    return this.adminService.archiveOrDeletePlan(code, hard === 'true', this.buildMeta(user, req));
+  }
+
+  @Post('investments/process-maturities')
+  @ApiOperation({ summary: 'Process matured investments and optional auto-releases' })
+  async processMaturities() {
+    return this.adminService.processDueInvestmentMaturities();
+  }
+
+  @Post('investments/:id/release-principal')
+  @ApiOperation({ summary: 'Release matured principal back to user available balance' })
+  async releasePrincipal(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id') id: string,
+    @Body() body: { reason?: string },
+    @Req() req: Request,
+  ) {
+    return this.adminService.releaseInvestmentPrincipal(
+      id,
+      this.buildMeta(user, req),
+      body?.reason,
+    );
+  }
+
+  @Post('investments/:id/cancel')
+  @ApiOperation({ summary: 'Cancel investment and unlock principal back to available balance' })
+  async cancelInvestment(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id') id: string,
+    @Body() dto: RejectReasonDto,
+    @Req() req: Request,
+  ) {
+    return this.adminService.cancelInvestment(id, dto.reason, this.buildMeta(user, req));
   }
 
   @Post('investments/:id/interest')
@@ -346,17 +479,13 @@ export class AdminController {
     @Body() dto: CreateInterestDto,
     @Req() req: Request,
   ) {
-    return this.adminService.creditInvestmentInterest(
-      id,
-      dto,
-      this.buildMeta(user, req),
-    );
+    return this.adminService.creditInvestmentInterest(id, dto, this.buildMeta(user, req));
   }
 
   @Get('withdrawals')
-  @ApiOperation({ summary: 'List all withdrawal requests' })
-  async getWithdrawals(@Query('status') status?: string) {
-    return this.adminService.listWithdrawals(status);
+  @ApiOperation({ summary: 'List all withdrawal requests (paginated + PDF export)' })
+  async getWithdrawals(@Req() req: Request, @Res({ passthrough: true }) res: Response) {
+    return this.adminService.listWithdrawals(req.query as Record<string, unknown>, res);
   }
 
   @Post('withdrawals/:id/approve')
@@ -379,17 +508,12 @@ export class AdminController {
     @Body() dto: RejectReasonDto,
     @Req() req: Request,
   ) {
-    return this.adminService.rejectWithdrawal(
-      id,
-      dto.reason,
-      this.buildMeta(user, req),
-    );
+    return this.adminService.rejectWithdrawal(id, dto.reason, this.buildMeta(user, req));
   }
 
   @Post('withdrawals/:id/complete')
   @ApiOperation({
-    summary:
-      'Record outbound BSC tx hash and create final immutable WITHDRAWAL ledger debit',
+    summary: 'Record outbound BSC tx hash and create final immutable WITHDRAWAL ledger debit',
   })
   async completeWithdrawal(
     @CurrentUser() user: AuthenticatedUser,
@@ -397,43 +521,31 @@ export class AdminController {
     @Body() dto: CompleteWithdrawalDto,
     @Req() req: Request,
   ) {
-    return this.adminService.completeWithdrawal(
-      id,
-      dto.transactionHash,
-      this.buildMeta(user, req),
-    );
+    return this.adminService.completeWithdrawal(id, dto.transactionHash, this.buildMeta(user, req));
   }
 
   @Get('ledger')
-  @ApiOperation({ summary: 'Explore full platform immutable double-entry ledger' })
-  async getLedger(
-    @Query('page') page?: string,
-    @Query('limit') limit?: string,
-  ) {
-    return this.adminService.listAllLedger(
-      Number(page || 1),
-      Number(limit || 40),
-    );
+  @ApiOperation({
+    summary: 'Explore full platform immutable double-entry ledger (paginated + PDF export)',
+  })
+  async getLedger(@Req() req: Request, @Res({ passthrough: true }) res: Response) {
+    return this.adminService.listAllLedger(req.query as Record<string, unknown>, res);
   }
 
   @Get('blockchain-transactions')
-  @ApiOperation({ summary: 'List verified inbound & outbound blockchain transactions' })
-  async getBlockchainTxs() {
-    return this.adminService.listBlockchainTransactions();
+  @ApiOperation({
+    summary: 'List verified inbound & outbound blockchain transactions (paginated + PDF export)',
+  })
+  async getBlockchainTxs(@Req() req: Request, @Res({ passthrough: true }) res: Response) {
+    return this.adminService.listBlockchainTransactions(req.query as Record<string, unknown>, res);
   }
 
   @Get('audit-logs')
-  @ApiOperation({ summary: 'List immutable administrative audit trail records' })
-  async getAuditLogs(
-    @Query('page') page?: string,
-    @Query('limit') limit?: string,
-    @Query('action') action?: string,
-  ) {
-    return this.auditService.listLogs({
-      page: Number(page || 1),
-      limit: Number(limit || 40),
-      action,
-    });
+  @ApiOperation({
+    summary: 'List immutable administrative audit trail records (paginated + PDF export)',
+  })
+  async getAuditLogs(@Req() req: Request, @Res({ passthrough: true }) res: Response) {
+    return this.adminService.listAuditLogs(req.query as Record<string, unknown>, res);
   }
 
   @Get('settings')

@@ -68,47 +68,58 @@ export default function CustomerDashboardPage() {
     queryKey: ['my-interest-history'],
     queryFn: () => apiRequest('/investments/interest-history'),
   });
-  const totalNum = Number(wallet?.totalBalance ?? 0);
+  const totalNum = Number(wallet?.totalAccountedAssets ?? wallet?.totalBalance ?? 0);
   const availableNum = Number(wallet?.availableBalance ?? 0);
-  const investedNum = Number(wallet?.investedBalance ?? 0);
+  const availablePrincipalNum = Number(wallet?.availablePrincipal ?? wallet?.availableBalance ?? 0);
+  const availableProfitNum = Number(wallet?.availableProfit ?? 0);
+  const investedNum = Number(wallet?.lockedInvestmentCapital ?? wallet?.investedBalance ?? 0);
   const lockedNum = Number(wallet?.lockedBalance ?? 0);
   const pendingDepNum = Number(wallet?.pendingDeposits ?? 0);
   const pendingWdrNum = Number(wallet?.pendingWithdrawals ?? 0);
-  const interestNum = Number(wallet?.totalInterestEarned ?? 0);
+  const interestNum = Number(wallet?.totalCreditedProfit ?? wallet?.totalInterestEarned ?? 0);
   const shareOfTotal = (part) => {
     if (totalNum <= 0 || part <= 0) return 0;
     return Math.min(100, Math.round((part / totalNum) * 100));
   };
   const donutData = React.useMemo(() => {
     const active = [
-      { name: 'Available', value: Math.max(0, availableNum), color: '#10b981' },
-      { name: 'Invested', value: Math.max(0, investedNum), color: '#f5b82e' },
-      { name: 'Locked', value: Math.max(0, lockedNum), color: '#38bdf8' },
+      { name: 'Avail Principal', value: Math.max(0, availablePrincipalNum), color: '#38bdf8' },
+      { name: 'Avail Profit', value: Math.max(0, availableProfitNum), color: '#10b981' },
+      { name: 'Locked Capital', value: Math.max(0, investedNum), color: '#f5b82e' },
+      { name: 'Escrow', value: Math.max(0, lockedNum), color: '#a855f7' },
     ].filter((s) => s.value > 0);
     if (active.length === 0) {
       return [{ name: 'Unallocated', value: 1, color: 'rgba(148, 163, 184, 0.18)' }];
     }
     return active;
-  }, [availableNum, investedNum, lockedNum]);
+  }, [availablePrincipalNum, availableProfitNum, investedNum, lockedNum]);
   const kpiRibbon = [
     {
-      label: 'Available',
-      numValue: availableNum,
-      tone: 'emerald',
+      label: 'Avail Principal',
+      numValue: availablePrincipalNum,
+      tone: 'cyan',
       elevated: true,
-      pct: shareOfTotal(availableNum),
-      icon: <Wallet className="h-3.5 w-3.5 text-emerald-400" />,
+      pct: shareOfTotal(availablePrincipalNum),
+      icon: <Wallet className="h-3.5 w-3.5 text-sky-400" />,
     },
     {
-      label: 'Invested',
+      label: 'Avail Profit',
+      numValue: availableProfitNum,
+      tone: 'emerald',
+      elevated: true,
+      pct: shareOfTotal(availableProfitNum),
+      icon: <Coins className="h-3.5 w-3.5 text-emerald-400" />,
+    },
+    {
+      label: 'Locked Capital',
       numValue: investedNum,
       tone: 'gold',
       elevated: true,
       pct: shareOfTotal(investedNum),
-      icon: <TrendingUp className="h-3.5 w-3.5 text-amber-400" />,
+      icon: <Lock className="h-3.5 w-3.5 text-amber-400" />,
     },
     {
-      label: 'Total Yield',
+      label: 'Total Profit',
       numValue: interestNum,
       tone: 'emerald',
       icon: <Sparkles className="h-3.5 w-3.5 text-emerald-300" />,
@@ -122,15 +133,9 @@ export default function CustomerDashboardPage() {
     {
       label: 'Pending Out',
       numValue: pendingWdrNum,
-      tone: 'cyan',
-      icon: <ArrowUpFromLine className="h-3.5 w-3.5 text-sky-400" />,
-    },
-    {
-      label: 'Locked',
-      numValue: lockedNum,
       tone: 'violet',
-      pct: shareOfTotal(lockedNum),
-      icon: <Lock className="h-3.5 w-3.5 text-purple-400" />,
+      pct: shareOfTotal(pendingWdrNum || lockedNum),
+      icon: <ArrowUpFromLine className="h-3.5 w-3.5 text-purple-400" />,
     },
   ];
   const tabItems = [
@@ -271,7 +276,7 @@ export default function CustomerDashboardPage() {
             </div>
           ) : (
             <div className={styles.chartBox}>
-              <ResponsiveContainer width="100%" height="100%">
+              <ResponsiveContainer width="100%" height={245}>
                 <AreaChart
                   data={wallet.chartSeries}
                   margin={{ top: 6, right: 6, left: -18, bottom: 0 }}
@@ -327,7 +332,7 @@ export default function CustomerDashboardPage() {
 
           <div className={styles.donutStack}>
             <div className={styles.donutCanvas}>
-              <ResponsiveContainer width="100%" height="100%">
+              <ResponsiveContainer width="100%" height={180}>
                 <PieChart>
                   <Pie
                     data={donutData}
@@ -352,9 +357,9 @@ export default function CustomerDashboardPage() {
 
             <div className={styles.tierRows}>
               {[
-                { label: 'Available', val: availableNum, color: '#10b981' },
-                { label: 'Invested', val: investedNum, color: '#f5b82e' },
-                { label: 'Locked', val: lockedNum, color: '#38bdf8' },
+                { label: 'Avail Principal', val: availablePrincipalNum, color: '#38bdf8' },
+                { label: 'Avail Profit', val: availableProfitNum, color: '#10b981' },
+                { label: 'Locked Capital', val: investedNum, color: '#f5b82e' },
               ].map((t) => (
                 <div key={t.label} className={styles.tierRow}>
                   <span className="flex items-center gap-1.5 text-[11px] opacity-80">

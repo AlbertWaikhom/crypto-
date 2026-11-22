@@ -25,6 +25,9 @@ export default defineConfig({
   define: {
     'process.env.NEXT_PUBLIC_API_URL': JSON.stringify('/api/v1'),
     'process.env.NEXT_PUBLIC_ADMIN_URL': JSON.stringify(''),
+    'process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID': JSON.stringify(
+      '581754029783-vlvs17urtfibu1jv4eiasipda4hel349.apps.googleusercontent.com',
+    ),
     'process.env': {},
   },
   server: {

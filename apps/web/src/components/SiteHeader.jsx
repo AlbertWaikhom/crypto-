@@ -8,7 +8,6 @@ import {
   Activity,
   ArrowRight,
   ChevronDown,
-  Cpu,
   FileCheck2,
   LayoutDashboard,
   Lock,
@@ -25,17 +24,15 @@ import {
 import { BRAND_CONFIG } from '@navrix/config';
 import { isAdminRole, isMasterAdminRole } from '@navrix/types';
 import { Button, cn } from '@navrix/ui';
-import { ECOSYSTEM_ENTITIES } from '../data/ecosystem';
 import { useUiStore } from '../store/ui-store';
 import styles from './site-header.module.css';
 
-export function SiteHeader({ mode = 'sticky', compactAuth = false }) {
+export function SiteHeader({ mode = 'sticky', compactAuth = false, tone = 'dark' }) {
   const pathname = usePathname();
   const { accessToken, user } = useUiStore();
   const [mobileMenuOpen, setMobileMenuOpen] = React.useState(false);
-  const [mobileEcosystemOpen, setMobileEcosystemOpen] = React.useState(false);
   const [mobileGovernanceOpen, setMobileGovernanceOpen] = React.useState(false);
-  const [openMenu, setOpenMenu] = React.useState(null); // 'ecosystem' | 'governance' | null
+  const [openMenu, setOpenMenu] = React.useState(null); // 'governance' | null
   const [isScrolled, setIsScrolled] = React.useState(false);
   const [mounted, setMounted] = React.useState(false);
   const closeTimerRef = React.useRef(null);
@@ -52,7 +49,6 @@ export function SiteHeader({ mode = 'sticky', compactAuth = false }) {
 
   React.useEffect(() => {
     setMobileMenuOpen(false);
-    setMobileEcosystemOpen(false);
     setMobileGovernanceOpen(false);
     setOpenMenu(null);
   }, [pathname]);
@@ -75,6 +71,9 @@ export function SiteHeader({ mode = 'sticky', compactAuth = false }) {
     return '/dashboard';
   }, [accessToken, user]);
 
+  const isHomePage = pathname === '/' || pathname === '';
+  const isTransparentHeroNav =
+    isHomePage && mode !== 'static' && !isScrolled && !mobileMenuOpen && !openMenu;
   const isGovernanceActive = pathname === '/risk-disclosure' || pathname === '/terms-conditions';
 
   return (
@@ -83,10 +82,11 @@ export function SiteHeader({ mode = 'sticky', compactAuth = false }) {
         className={cn(
           styles.headerOuter,
           mode === 'static' ? styles.outerStatic : styles.outerFixed,
+          isTransparentHeroNav ? styles.headerTransparentMode : styles.headerSolidMode,
         )}
       >
-        {/* Top Institutional Telemetry Ribbon */}
-        {!compactAuth && (
+        {/* Top Institutional Telemetry Ribbon (shown on solid / inner routes, collapses on scroll or transparent homepage hero) */}
+        {!compactAuth && !isHomePage && (
           <div
             className={cn(
               styles.telemetryRibbon,
@@ -123,7 +123,9 @@ export function SiteHeader({ mode = 'sticky', compactAuth = false }) {
         <div
           className={cn(
             styles.navShellWrap,
-            isScrolled && mode === 'sticky' && styles.navShellScrolled,
+            (isScrolled || !isHomePage) && mode === 'sticky' && styles.navShellScrolled,
+            isTransparentHeroNav && styles.navShellTransparent,
+            tone === 'light' && !isTransparentHeroNav && styles.navShellLight,
           )}
         >
           <div className={styles.navBar}>
@@ -156,98 +158,6 @@ export function SiteHeader({ mode = 'sticky', compactAuth = false }) {
                 >
                   Markets
                 </Link>
-
-                {/* Ecosystem / Platform Mega-Menu Trigger */}
-                <div
-                  className={styles.navItemWrap}
-                  onMouseEnter={() => handleMenuEnter('ecosystem')}
-                  onMouseLeave={handleMenuLeave}
-                >
-                  <Link
-                    href="/ecosystem"
-                    className={cn(
-                      styles.navLinkBtn,
-                      pathname === '/ecosystem' && styles.navLinkActive,
-                    )}
-                    onClick={() => setOpenMenu(null)}
-                  >
-                    <span>Platform</span>
-                    <ChevronDown
-                      size={13}
-                      className={cn(
-                        styles.chevronIcon,
-                        openMenu === 'ecosystem' && styles.chevronOpen,
-                      )}
-                    />
-                  </Link>
-
-                  {openMenu === 'ecosystem' && (
-                    <div
-                      className={styles.megaMenu}
-                      onMouseEnter={() => handleMenuEnter('ecosystem')}
-                      onMouseLeave={handleMenuLeave}
-                    >
-                      <div>
-                        <div className={styles.megaColHeader}>
-                          <span>8 Autonomous Financial Engines</span>
-                          <span>Ring-Fenced Risk</span>
-                        </div>
-                        <div className={styles.megaEnginesGrid}>
-                          {ECOSYSTEM_ENTITIES.map((entity) => (
-                            <Link
-                              key={entity.id}
-                              href={`/ecosystem?engine=${entity.id}`}
-                              className={styles.megaEngineItem}
-                              onClick={() => setOpenMenu(null)}
-                            >
-                              <div className={styles.megaEngineTop}>
-                                <span className={styles.megaEngineName}>{entity.name}</span>
-                                <span className={styles.megaEngineBadge}>{entity.badge}</span>
-                              </div>
-                              <span className={styles.megaEngineSub}>{entity.tagline}</span>
-                            </Link>
-                          ))}
-                        </div>
-                      </div>
-
-                      <div className={styles.megaSidebar}>
-                        <div>
-                          <div className="inline-flex items-center gap-1 text-[10px] font-extrabold uppercase tracking-wider text-amber-400 mb-1.5">
-                            <Sparkles size={11} />
-                            Sovereign Gateway
-                          </div>
-                          <div className={styles.megaSideTitle}>
-                            One Unified Ledger. Eight Decoupled Models.
-                          </div>
-                          <p className={styles.megaSideDesc}>
-                            Compare algorithmic execution, market-neutral hedge systems, pooled USDT
-                            vaults, funded accounts, and institutional academies side by side.
-                          </p>
-                        </div>
-
-                        <div className={styles.megaSideMetrics}>
-                          <div className={styles.megaMetricPill}>
-                            <div className={styles.megaMetricVal}>25,000+</div>
-                            <div className={styles.megaMetricLbl}>Global Allocators</div>
-                          </div>
-                          <div className={styles.megaMetricPill}>
-                            <div className={styles.megaMetricVal}>BEP-20</div>
-                            <div className={styles.megaMetricLbl}>USDT Settlement</div>
-                          </div>
-                        </div>
-
-                        <Link
-                          href="/ecosystem"
-                          className={styles.megaAllLink}
-                          onClick={() => setOpenMenu(null)}
-                        >
-                          <span>Explore Full Marketplace</span>
-                          <ArrowRight size={14} />
-                        </Link>
-                      </div>
-                    </div>
-                  )}
-                </div>
 
                 <Link href="/#how-it-works" className={styles.navLinkBtn}>
                   How it works
@@ -460,67 +370,7 @@ export function SiteHeader({ mode = 'sticky', compactAuth = false }) {
                   </span>
                 </Link>
 
-                {/* 3. Platform (8 Financial Engines) DROPDOWN */}
-                <div className={styles.mobileDropdownSection}>
-                  <button
-                    type="button"
-                    onClick={() => setMobileEcosystemOpen((prev) => !prev)}
-                    className={cn(
-                      styles.mobileDropdownTrigger,
-                      mobileEcosystemOpen && styles.mobileDropdownTriggerOpen,
-                    )}
-                    aria-expanded={mobileEcosystemOpen}
-                  >
-                    <div className={styles.mobileDropdownLabel}>
-                      <Cpu size={16} className="text-amber-400" />
-                      <span>Platform Engines</span>
-                      <span className={styles.countBadge}>8 Models</span>
-                    </div>
-                    <ChevronDown
-                      size={16}
-                      className={cn(styles.chevronIcon, mobileEcosystemOpen && styles.chevronOpen)}
-                    />
-                  </button>
-
-                  {mobileEcosystemOpen && (
-                    <div className={styles.mobileDropdownPanel}>
-                      <div className={styles.mobilePanelHeader}>
-                        <span>Decoupled Execution Architecture</span>
-                        <span>Multi-Strategy</span>
-                      </div>
-                      <div className={styles.mobileEnginesList}>
-                        {ECOSYSTEM_ENTITIES.map((entity, index) => (
-                          <Link
-                            key={entity.id}
-                            href={`/ecosystem?engine=${entity.id}`}
-                            onClick={() => setMobileMenuOpen(false)}
-                            className={styles.mobileEngineCard}
-                          >
-                            <div className={styles.mobileEngineCardTop}>
-                              <span className={styles.mobileEngineIndex}>
-                                {String(index + 1).padStart(2, '0')}
-                              </span>
-                              <span className={styles.mobileEngineName}>{entity.name}</span>
-                              <span className={styles.mobileEngineBadge}>{entity.badge}</span>
-                            </div>
-                            <span className={styles.mobileEngineDesc}>{entity.tagline}</span>
-                          </Link>
-                        ))}
-                      </div>
-
-                      <Link
-                        href="/ecosystem"
-                        onClick={() => setMobileMenuOpen(false)}
-                        className={styles.mobileExploreMarketBtn}
-                      >
-                        <span>Explore Full Marketplace (All 8 Engines)</span>
-                        <ArrowRight size={14} />
-                      </Link>
-                    </div>
-                  )}
-                </div>
-
-                {/* 4. How It Works */}
+                {/* 3. How It Works */}
                 <Link
                   href="/#how-it-works"
                   onClick={() => setMobileMenuOpen(false)}
@@ -705,7 +555,7 @@ export function SiteHeader({ mode = 'sticky', compactAuth = false }) {
         </div>
       </header>
 
-      {mode === 'sticky' && <div className={styles.fixedSpacer} />}
+      {mode === 'sticky' && !isHomePage && <div className={styles.fixedSpacer} />}
     </>
   );
 }

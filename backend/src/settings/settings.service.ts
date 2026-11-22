@@ -19,6 +19,7 @@ export interface PlatformRuntimeSettings {
   depositsEnabled: boolean;
   withdrawalsEnabled: boolean;
   maintenanceMode: boolean;
+  autoReleaseMaturedPrincipal: boolean;
 }
 
 @Injectable()
@@ -46,17 +47,13 @@ export class SettingsService {
       blockchainNetwork: BlockchainNetwork.BNB_SMART_CHAIN,
       chainId: Number(
         map.CHAIN_ID ||
-          (isMainnet
-            ? BLOCKCHAIN_DEFAULTS.mainnetChainId
-            : BLOCKCHAIN_DEFAULTS.testnetChainId),
+          (isMainnet ? BLOCKCHAIN_DEFAULTS.mainnetChainId : BLOCKCHAIN_DEFAULTS.testnetChainId),
       ),
       usdtContractAddress:
         map.USDT_CONTRACT_ADDRESS ||
         (isMainnet
-          ? process.env.USDT_CONTRACT_ADDRESS ||
-            BLOCKCHAIN_DEFAULTS.mainnetUsdtContract
-          : process.env.USDT_TESTNET_CONTRACT_ADDRESS ||
-            BLOCKCHAIN_DEFAULTS.testnetUsdtContract),
+          ? process.env.USDT_CONTRACT_ADDRESS || BLOCKCHAIN_DEFAULTS.mainnetUsdtContract
+          : process.env.USDT_TESTNET_CONTRACT_ADDRESS || BLOCKCHAIN_DEFAULTS.testnetUsdtContract),
       receivingWalletAddress:
         map.RECEIVING_WALLET_ADDRESS ||
         process.env.RECEIVING_WALLET_ADDRESS ||
@@ -71,12 +68,11 @@ export class SettingsService {
       depositExpiryMinutes: Number(
         map.DEPOSIT_EXPIRY_MINUTES || process.env.DEPOSIT_EXPIRY_MINUTES || 120,
       ),
-      reviewSlaHours: Number(
-        map.REVIEW_SLA_HOURS || process.env.REVIEW_SLA_HOURS || 24,
-      ),
+      reviewSlaHours: Number(map.REVIEW_SLA_HOURS || process.env.REVIEW_SLA_HOURS || 24),
       depositsEnabled: (map.DEPOSITS_ENABLED ?? 'true') === 'true',
       withdrawalsEnabled: (map.WITHDRAWALS_ENABLED ?? 'true') === 'true',
       maintenanceMode: (map.MAINTENANCE_MODE ?? 'false') === 'true',
+      autoReleaseMaturedPrincipal: (map.AUTO_RELEASE_MATURED_PRINCIPAL ?? 'false') === 'true',
     };
   }
 
@@ -112,4 +108,3 @@ export class SettingsService {
     return { oldValue: existing?.value ?? null, updated };
   }
 }
-

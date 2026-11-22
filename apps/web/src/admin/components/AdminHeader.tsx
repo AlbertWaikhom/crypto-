@@ -29,11 +29,20 @@ function resolveAdminTitle(pathname: string): { title: string; subtitle: string 
   if (clean.startsWith('/withdrawals')) {
     return { title: 'Withdrawals Settlement Queue', subtitle: 'Outbound Payout Processing' };
   }
+  if (clean.startsWith('/vaults')) {
+    return {
+      title: 'Investment Vault Management',
+      subtitle: 'Plan Terms, Caps & Lifecycle Control',
+    };
+  }
   if (clean.startsWith('/investments')) {
     return { title: 'Investment Vaults Registry', subtitle: 'Active Customer Allocations' };
   }
   if (clean.startsWith('/interest')) {
-    return { title: 'Interest Distribution Engine', subtitle: 'Idempotent Yield Accrual Runner' };
+    return {
+      title: 'Investment Yield Management',
+      subtitle: 'Manual Profit Credits & Maturity Release',
+    };
   }
   if (clean.startsWith('/users')) {
     return { title: 'Customer Accounts', subtitle: 'Investor Directory & Account Status' };

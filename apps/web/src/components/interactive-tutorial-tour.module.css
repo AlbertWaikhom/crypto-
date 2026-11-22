@@ -230,6 +230,12 @@
   border-top: 1px solid rgba(245, 184, 46, 0.18);
 }
 
+.footerMetaRow {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+}
+
 .progressDots {
   display: flex;
   align-items: center;
@@ -310,4 +316,143 @@
 
 .skipLink:hover {
   color: #94a3b8;
+}
+
+/* ==========================================================================
+   Responsive Tablet & Mobile Optimizations
+   ========================================================================== */
+
+/* Tablet Viewport (641px - 1024px) */
+@media (max-width: 1024px) {
+  .tooltipCard {
+    max-width: 410px;
+    padding: 1.25rem 1.35rem;
+    gap: 1rem;
+    border-radius: 16px;
+  }
+
+  .stepTitle {
+    font-size: 1.05rem;
+  }
+
+  .stepDescription {
+    font-size: 0.82rem;
+    line-height: 1.5;
+  }
+}
+
+/* Mobile Viewport (<= 640px) */
+@media (max-width: 640px) {
+  .tooltipCard {
+    position: fixed !important;
+    width: auto !important;
+    max-width: none !important;
+    padding: 1rem 1.1rem !important;
+    gap: 0.75rem !important;
+    border-radius: 16px !important;
+    max-height: min(420px, calc(100dvh - 90px)) !important;
+    overflow-y: auto !important;
+    -webkit-overflow-scrolling: touch;
+    box-shadow:
+      0 16px 40px -8px rgba(0, 0, 0, 0.9),
+      0 0 24px -4px rgba(245, 184, 46, 0.25) !important;
+  }
+
+  .stepMetaRow {
+    gap: 0.35rem;
+  }
+
+  .roleBadge {
+    font-size: 0.62rem;
+    padding: 0.15rem 0.45rem;
+  }
+
+  .stepIndicator {
+    font-size: 0.7rem;
+  }
+
+  .iconCircle {
+    width: 30px;
+    height: 30px;
+    border-radius: 8px;
+  }
+
+  .iconCircle svg {
+    width: 16px;
+    height: 16px;
+  }
+
+  .stepTitle {
+    font-size: 0.98rem;
+    line-height: 1.25;
+  }
+
+  .stepDescription {
+    font-size: 0.78rem;
+    line-height: 1.45;
+  }
+
+  .highlightPill {
+    font-size: 0.7rem;
+    padding: 0.25rem 0.5rem;
+  }
+
+  .cardFooter {
+    flex-direction: column !important;
+    align-items: stretch !important;
+    gap: 0.65rem !important;
+    padding-top: 0.65rem !important;
+  }
+
+  .footerMetaRow {
+    display: flex !important;
+    align-items: center !important;
+    justify-content: space-between !important;
+    width: 100% !important;
+  }
+
+  .btnGroup {
+    display: grid !important;
+    grid-template-columns: 1fr 1.6fr !important;
+    gap: 0.5rem !important;
+    width: 100% !important;
+  }
+
+  .navBtn {
+    width: 100% !important;
+    justify-content: center !important;
+    padding: 0.55rem 0.85rem !important;
+    font-size: 0.82rem !important;
+    min-height: 40px;
+  }
+
+  .skipLink {
+    font-size: 0.75rem;
+    padding: 0.25rem 0;
+  }
+}
+
+/* Extra Small Mobile Viewport (<= 360px) */
+@media (max-width: 360px) {
+  .tooltipCard {
+    padding: 0.85rem 0.95rem !important;
+    border-radius: 14px !important;
+  }
+
+  .stepTitle {
+    font-size: 0.92rem;
+  }
+
+  .stepDescription {
+    font-size: 0.75rem;
+  }
+
+  .dot {
+    width: 5px;
+    height: 5px;
+  }
+
+  .dotActive {
+    width: 14px;
+  }
 }

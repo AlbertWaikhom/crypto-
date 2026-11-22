@@ -1,10 +1,8 @@
-import { Controller, Get, Query, UseGuards } from '@nestjs/common';
+import { Controller, Get, Query, Res, UseGuards } from '@nestjs/common';
+import type { Response } from 'express';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
-import {
-  AuthenticatedUser,
-  CurrentUser,
-} from '../common/decorators/current-user.decorator';
+import { AuthenticatedUser, CurrentUser } from '../common/decorators/current-user.decorator';
 import { WalletService } from './wallet.service';
 
 @ApiTags('Wallet & Ledger')
@@ -27,16 +25,9 @@ export class WalletController {
   @ApiOperation({ summary: 'List immutable double-entry ledger history for user' })
   async getLedger(
     @CurrentUser() user: AuthenticatedUser,
-    @Query('page') page?: string,
-    @Query('limit') limit?: string,
-    @Query('type') type?: string,
+    @Query() query: Record<string, string | undefined>,
+    @Res({ passthrough: true }) res: Response,
   ) {
-    return this.walletService.getUserLedger({
-      userId: user.id,
-      page: Number(page || 1),
-      limit: Number(limit || 25),
-      type,
-    });
+    return this.walletService.getUserLedger(user.id, query, res);
   }
 }
-

@@ -5,6 +5,12 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { CheckCircle2, ExternalLink, LockOpen, Send, XCircle } from 'lucide-react';
 import { Button, CopyButton, EmptyState, formatUsdt, shortenHex, StatusBadge } from '@navrix/ui';
 import { adminApi, AdminApiError } from '../../../lib/api';
+import {
+  buildQueryString,
+  PaginationBar,
+  TableToolbar,
+  useDebouncedValue,
+} from '../../../../components/TableControls';
 import styles from './withdrawals.module.css';
 
 interface WithdrawalRow {
@@ -31,9 +37,23 @@ interface WithdrawalRow {
   admin?: { publicUid: string; name: string } | null;
 }
 
+interface PaginatedWithdrawalsResponse {
+  items: WithdrawalRow[];
+  total: number;
+  page: number;
+  limit: number;
+  pagination: { page: number; limit: number; totalRecords: number; totalPages: number };
+}
+
 export default function AdminWithdrawalsPage() {
   const queryClient = useQueryClient();
+  const [page, setPage] = React.useState(1);
+  const [limit, setLimit] = React.useState(10);
+  const [search, setSearch] = React.useState('');
   const [statusFilter, setStatusFilter] = React.useState('');
+  const [sort, setSort] = React.useState('createdAt:desc');
+  const debouncedSearch = useDebouncedValue(search, 300);
+
   const [feedback, setFeedback] = React.useState<{
     type: 'ok' | 'err';
     message: string;
@@ -45,13 +65,34 @@ export default function AdminWithdrawalsPage() {
   const [completeTarget, setCompleteTarget] = React.useState<WithdrawalRow | null>(null);
   const [outboundTxHash, setOutboundTxHash] = React.useState('');
 
-  const { data: withdrawals = [] } = useQuery({
-    queryKey: ['admin-withdrawals', statusFilter],
+  const [sortBy, sortOrder] = sort.split(':');
+  const queryParams = React.useMemo(
+    () => ({
+      paginated: 1,
+      page,
+      limit,
+      q: debouncedSearch || undefined,
+      status: statusFilter || undefined,
+      sortBy,
+      sortOrder,
+    }),
+    [page, limit, debouncedSearch, statusFilter, sortBy, sortOrder],
+  );
+
+  const { data, isFetching } = useQuery({
+    queryKey: ['admin-withdrawals', queryParams],
     queryFn: () =>
-      adminApi<WithdrawalRow[]>(
-        `/admin/withdrawals${statusFilter ? `?status=${statusFilter}` : ''}`,
+      adminApi<PaginatedWithdrawalsResponse | WithdrawalRow[]>(
+        `/admin/withdrawals${buildQueryString(queryParams)}`,
       ),
+    placeholderData: (prev) => prev,
   });
+
+  const withdrawals = Array.isArray(data) ? data : data?.items || [];
+  const pagination =
+    !Array.isArray(data) && data?.pagination
+      ? data.pagination
+      : { page, limit, totalRecords: withdrawals.length, totalPages: 1 };
 
   const invalidateAll = () => {
     void queryClient.invalidateQueries({ queryKey: ['admin-withdrawals'] });
@@ -133,19 +174,9 @@ export default function AdminWithdrawalsPage() {
           </p>
         </div>
 
-        <select
-          value={statusFilter}
-          onChange={(e) => setStatusFilter(e.target.value)}
-          className={styles.select}
-          aria-label="Filter withdrawals by status"
-        >
-          <option value="">All Statuses</option>
-          <option value="PENDING_REVIEW">PENDING_REVIEW</option>
-          <option value="APPROVED">APPROVED</option>
-          <option value="PROCESSING">PROCESSING</option>
-          <option value="COMPLETED">COMPLETED</option>
-          <option value="REJECTED">REJECTED</option>
-        </select>
+        <span className="rounded-full border border-amber-500/30 bg-amber-500/10 px-3 py-1 font-mono text-xs font-bold text-amber-400">
+          {pagination.totalRecords.toLocaleString()} Requests
+        </span>
       </div>
 
       {feedback ? (
@@ -288,142 +319,208 @@ export default function AdminWithdrawalsPage() {
       ) : null}
 
       <section className={styles.panel}>
+        <TableToolbar
+          searchValue={search}
+          onSearchChange={(val) => {
+            setSearch(val);
+            setPage(1);
+          }}
+          searchPlaceholder="Search WDR-ID, Investor UID/Name, Wallet, or TxHash..."
+          statusValue={statusFilter}
+          onStatusChange={(val) => {
+            setStatusFilter(val);
+            setPage(1);
+          }}
+          statusOptions={[
+            { value: '', label: 'All Statuses' },
+            { value: 'PENDING_REVIEW', label: 'PENDING_REVIEW' },
+            { value: 'APPROVED', label: 'APPROVED' },
+            { value: 'PROCESSING', label: 'PROCESSING' },
+            { value: 'COMPLETED', label: 'COMPLETED' },
+            { value: 'REJECTED', label: 'REJECTED' },
+          ]}
+          sortValue={sort}
+          onSortChange={(val) => {
+            setSort(val);
+            setPage(1);
+          }}
+          sortOptions={[
+            { value: 'createdAt:desc', label: 'Newest Request' },
+            { value: 'createdAt:asc', label: 'Oldest Request' },
+            { value: 'amount:desc', label: 'Highest Amount' },
+            { value: 'amount:asc', label: 'Lowest Amount' },
+          ]}
+          pdfConfig={{
+            endpoint: '/admin/withdrawals',
+            queryParams,
+            mode: 'admin',
+            filenameBase: 'navrix-admin-withdrawals',
+          }}
+          onReset={() => {
+            setSearch('');
+            setStatusFilter('');
+            setSort('createdAt:desc');
+            setPage(1);
+          }}
+        />
+
         {withdrawals.length === 0 ? (
           <EmptyState
             title="No Withdrawals Match Filter"
             description="Customer BEP-20 USDT withdrawal requests will appear here."
           />
         ) : (
-          <table className="w-full min-w-[740px] text-left text-sm">
-            <thead>
-              <tr className="border-b border-slate-700/60 text-xs uppercase opacity-65">
-                <th className="py-3 pr-4">Withdrawal ID</th>
-                <th className="py-3 pr-4">Investor</th>
-                <th className="py-3 pr-4">Locked / Net</th>
-                <th className="py-3 pr-4">Destination (BEP-20)</th>
-                <th className="py-3 pr-4">Outbound Tx</th>
-                <th className="py-3 pr-4">Status</th>
-                <th className="py-3 text-right">Actions</th>
-              </tr>
-            </thead>
-            <tbody>
-              {withdrawals.map((w) => (
-                <tr key={w.withdrawalUid} className="border-b border-slate-800/50 last:border-none">
-                  <td className="py-3.5 pr-4 font-mono text-xs font-bold text-amber-400">
-                    {w.withdrawalUid}
-                    <div className="font-sans text-[11px] font-normal opacity-60">
-                      {new Date(w.createdAt).toLocaleDateString()}
-                    </div>
-                  </td>
-                  <td className="py-3.5 pr-4 text-xs">
-                    <div className="font-semibold">{w.user.name}</div>
-                    <div className="font-mono opacity-65">{w.user.publicUid}</div>
-                  </td>
-                  <td className="py-3.5 pr-4 font-mono text-xs">
-                    <div className="font-bold">{formatUsdt(w.amount)} USDT</div>
-                    <div className="text-emerald-400">Net: {formatUsdt(w.netAmount)} USDT</div>
-                  </td>
-                  <td className="py-3.5 pr-4 font-mono text-xs">
-                    <div className="flex items-center gap-1.5">
-                      <span className="font-bold text-amber-300">
-                        {shortenHex(w.destinationAddress, 8, 6)}
-                      </span>
-                      <CopyButton value={w.destinationAddress} />
-                    </div>
-                    {w.user.payoutWalletAddress ? (
-                      w.user.payoutWalletAddress.toLowerCase() ===
-                      w.destinationAddress.toLowerCase() ? (
-                        <div className="text-[10px] text-emerald-400 font-sans flex items-center gap-1 mt-0.5">
-                          <CheckCircle2 className="h-3 w-3" />
-                          <span>Verified Wallet ID</span>
+          <>
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[740px] text-left text-sm">
+                <thead>
+                  <tr className="border-b border-slate-700/60 text-xs uppercase opacity-65">
+                    <th className="py-3 pr-4">Withdrawal ID</th>
+                    <th className="py-3 pr-4">Investor</th>
+                    <th className="py-3 pr-4">Locked / Net</th>
+                    <th className="py-3 pr-4">Destination (BEP-20)</th>
+                    <th className="py-3 pr-4">Outbound Tx</th>
+                    <th className="py-3 pr-4">Status</th>
+                    <th className="py-3 text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {withdrawals.map((w) => (
+                    <tr
+                      key={w.withdrawalUid}
+                      className="border-b border-slate-800/50 last:border-none"
+                    >
+                      <td className="py-3.5 pr-4 font-mono text-xs font-bold text-amber-400">
+                        {w.withdrawalUid}
+                        <div className="font-sans text-[11px] font-normal opacity-60">
+                          {new Date(w.createdAt).toLocaleDateString()}
                         </div>
-                      ) : (
-                        <div className="text-[10px] text-rose-400 font-sans flex items-center gap-1 mt-0.5">
-                          <span>⚠ Mismatched address</span>
+                      </td>
+                      <td className="py-3.5 pr-4 text-xs">
+                        <div className="font-semibold">{w.user.name}</div>
+                        <div className="font-mono opacity-65">{w.user.publicUid}</div>
+                      </td>
+                      <td className="py-3.5 pr-4 font-mono text-xs">
+                        <div className="font-bold">{formatUsdt(w.amount)} USDT</div>
+                        <div className="text-emerald-400">Net: {formatUsdt(w.netAmount)} USDT</div>
+                      </td>
+                      <td className="py-3.5 pr-4 font-mono text-xs">
+                        <div className="flex items-center gap-1.5">
+                          <span className="font-bold text-amber-300">
+                            {shortenHex(w.destinationAddress, 8, 6)}
+                          </span>
+                          <CopyButton value={w.destinationAddress} />
                         </div>
-                      )
-                    ) : (
-                      <div className="text-[10px] text-slate-500 font-sans italic mt-0.5">
-                        No Wallet Registered
-                      </div>
-                    )}
-                  </td>
-                  <td className="py-3.5 pr-4 font-mono text-xs">
-                    {w.transactionHash ? (
-                      <span className="inline-flex items-center gap-1 text-emerald-400">
-                        {shortenHex(w.transactionHash, 8, 6)}
-                        <ExternalLink className="h-3 w-3 opacity-70" />
-                      </span>
-                    ) : (
-                      <span className="opacity-45">—</span>
-                    )}
-                  </td>
-                  <td className="py-3.5 pr-4">
-                    <StatusBadge status={w.status} />
-                    {w.rejectionReason ? (
-                      <div className="mt-1 max-w-[180px] truncate text-[11px] text-rose-400">
-                        {w.rejectionReason}
-                      </div>
-                    ) : null}
-                  </td>
-                  <td className="py-3.5 text-right">
-                    <div className={styles.actionRow}>
-                      {w.status === 'PENDING_REVIEW' ? (
-                        <>
-                          <Button
-                            variant="gold"
-                            size="sm"
-                            isLoading={approveMutation.isPending}
-                            onClick={() => approveMutation.mutate(w.withdrawalUid)}
-                          >
-                            <CheckCircle2 className="h-3.5 w-3.5" />
-                            Approve
-                          </Button>
-                          <Button
-                            variant="danger"
-                            size="sm"
-                            onClick={() => {
-                              setCompleteTarget(null);
-                              setRejectTarget(w);
-                            }}
-                          >
-                            <XCircle className="h-3.5 w-3.5" />
-                            Reject
-                          </Button>
-                        </>
-                      ) : null}
+                        {w.user.payoutWalletAddress ? (
+                          w.user.payoutWalletAddress.toLowerCase() ===
+                          w.destinationAddress.toLowerCase() ? (
+                            <div className="text-[10px] text-emerald-400 font-sans flex items-center gap-1 mt-0.5">
+                              <CheckCircle2 className="h-3 w-3" />
+                              <span>Verified Wallet ID</span>
+                            </div>
+                          ) : (
+                            <div className="text-[10px] text-rose-400 font-sans flex items-center gap-1 mt-0.5">
+                              <span>⚠ Mismatched address</span>
+                            </div>
+                          )
+                        ) : (
+                          <div className="text-[10px] text-slate-500 font-sans italic mt-0.5">
+                            No Wallet Registered
+                          </div>
+                        )}
+                      </td>
+                      <td className="py-3.5 pr-4 font-mono text-xs">
+                        {w.transactionHash ? (
+                          <span className="inline-flex items-center gap-1 text-emerald-400">
+                            {shortenHex(w.transactionHash, 8, 6)}
+                            <ExternalLink className="h-3 w-3 opacity-70" />
+                          </span>
+                        ) : (
+                          <span className="opacity-45">—</span>
+                        )}
+                      </td>
+                      <td className="py-3.5 pr-4">
+                        <StatusBadge status={w.status} />
+                        {w.rejectionReason ? (
+                          <div className="mt-1 max-w-[180px] truncate text-[11px] text-rose-400">
+                            {w.rejectionReason}
+                          </div>
+                        ) : null}
+                      </td>
+                      <td className="py-3.5 text-right">
+                        <div className={styles.actionRow}>
+                          {w.status === 'PENDING_REVIEW' ? (
+                            <>
+                              <Button
+                                variant="gold"
+                                size="sm"
+                                isLoading={approveMutation.isPending}
+                                onClick={() => approveMutation.mutate(w.withdrawalUid)}
+                              >
+                                <CheckCircle2 className="h-3.5 w-3.5" />
+                                Approve
+                              </Button>
+                              <Button
+                                variant="danger"
+                                size="sm"
+                                onClick={() => {
+                                  setCompleteTarget(null);
+                                  setRejectTarget(w);
+                                }}
+                              >
+                                <XCircle className="h-3.5 w-3.5" />
+                                Reject
+                              </Button>
+                            </>
+                          ) : null}
 
-                      {w.status === 'APPROVED' || w.status === 'PROCESSING' ? (
-                        <>
-                          <Button
-                            variant="gold"
-                            size="sm"
-                            onClick={() => {
-                              setRejectTarget(null);
-                              setCompleteTarget(w);
-                            }}
-                          >
-                            <Send className="h-3.5 w-3.5" />
-                            Complete Tx
-                          </Button>
-                          <Button
-                            variant="danger"
-                            size="sm"
-                            onClick={() => {
-                              setCompleteTarget(null);
-                              setRejectTarget(w);
-                            }}
-                          >
-                            Reject
-                          </Button>
-                        </>
-                      ) : null}
-                    </div>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+                          {w.status === 'APPROVED' || w.status === 'PROCESSING' ? (
+                            <>
+                              <Button
+                                variant="gold"
+                                size="sm"
+                                onClick={() => {
+                                  setRejectTarget(null);
+                                  setCompleteTarget(w);
+                                }}
+                              >
+                                <Send className="h-3.5 w-3.5" />
+                                Complete Tx
+                              </Button>
+                              <Button
+                                variant="danger"
+                                size="sm"
+                                onClick={() => {
+                                  setCompleteTarget(null);
+                                  setRejectTarget(w);
+                                }}
+                              >
+                                Reject
+                              </Button>
+                            </>
+                          ) : null}
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+
+            <PaginationBar
+              page={pagination.page}
+              totalPages={pagination.totalPages}
+              totalRecords={pagination.totalRecords}
+              limit={limit}
+              onPageChange={setPage}
+              onLimitChange={(nextLim) => {
+                setLimit(nextLim);
+                setPage(1);
+              }}
+              loading={isFetching}
+              itemLabel="withdrawals"
+            />
+          </>
         )}
       </section>
     </div>

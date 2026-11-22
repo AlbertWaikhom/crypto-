@@ -15,10 +15,7 @@ import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
 import type { Request, Response } from 'express';
 import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
-import {
-  AuthenticatedUser,
-  CurrentUser,
-} from '../common/decorators/current-user.decorator';
+import { AuthenticatedUser, CurrentUser } from '../common/decorators/current-user.decorator';
 import { AuthService } from './auth.service';
 import {
   ChangePasswordDto,
@@ -38,8 +35,7 @@ export class AuthController {
   constructor(private readonly authService: AuthService) {}
 
   private setRefreshCookie(res: Response, refreshToken: string) {
-    const isSecure =
-      process.env.COOKIE_SECURE === 'true' || process.env.NODE_ENV === 'production';
+    const isSecure = process.env.COOKIE_SECURE === 'true' || process.env.NODE_ENV === 'production';
     const days = Number(process.env.JWT_REFRESH_EXPIRES_DAYS || 7);
     res.cookie(REFRESH_COOKIE, refreshToken, {
       httpOnly: true,
@@ -57,9 +53,7 @@ export class AuthController {
   private extractMeta(req: Request) {
     const rawId = (req as unknown as { id?: unknown }).id;
     return {
-      ipAddress:
-        (req.headers['x-forwarded-for'] as string)?.split(',')[0]?.trim() ||
-        req.ip,
+      ipAddress: (req.headers['x-forwarded-for'] as string)?.split(',')[0]?.trim() || req.ip,
       userAgent: req.headers['user-agent'],
       requestId: rawId ? String(rawId) : undefined,
     };
@@ -96,6 +90,7 @@ export class AuthController {
     return {
       user: result.user,
       accessToken: result.accessToken,
+      ...(result.accountDeletion ? { accountDeletion: result.accountDeletion } : {}),
     };
   }
 
@@ -113,6 +108,7 @@ export class AuthController {
     return {
       user: result.user,
       accessToken: result.accessToken,
+      ...(result.accountDeletion ? { accountDeletion: result.accountDeletion } : {}),
     };
   }
 
@@ -125,14 +121,12 @@ export class AuthController {
     @Res({ passthrough: true }) res: Response,
   ) {
     const token = req.cookies?.[REFRESH_COOKIE] || body?.refreshToken || '';
-    const result = await this.authService.rotateRefreshToken(
-      token,
-      this.extractMeta(req),
-    );
+    const result = await this.authService.rotateRefreshToken(token, this.extractMeta(req));
     this.setRefreshCookie(res, result.refreshToken);
     return {
       user: result.user,
       accessToken: result.accessToken,
+      ...(result.accountDeletion ? { accountDeletion: result.accountDeletion } : {}),
     };
   }
 
@@ -177,10 +171,7 @@ export class AuthController {
   @ApiBearerAuth()
   @UseGuards(JwtAuthGuard)
   @ApiOperation({ summary: 'Change authenticated user password' })
-  async changePassword(
-    @CurrentUser() user: AuthenticatedUser,
-    @Body() dto: ChangePasswordDto,
-  ) {
+  async changePassword(@CurrentUser() user: AuthenticatedUser, @Body() dto: ChangePasswordDto) {
     return this.authService.changePassword(user.id, dto);
   }
 
@@ -196,10 +187,7 @@ export class AuthController {
   @ApiBearerAuth()
   @UseGuards(JwtAuthGuard)
   @ApiOperation({ summary: 'Revoke a specific active session' })
-  async revokeSession(
-    @CurrentUser() user: AuthenticatedUser,
-    @Param('id') sessionId: string,
-  ) {
+  async revokeSession(@CurrentUser() user: AuthenticatedUser, @Param('id') sessionId: string) {
     return this.authService.revokeSession(user.id, sessionId);
   }
 }

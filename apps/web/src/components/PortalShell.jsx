@@ -29,6 +29,7 @@ import { apiRequest } from '../lib/api';
 import { PortalHeader } from './PortalHeader';
 import { InteractiveTutorialTour } from './InteractiveTutorialTour';
 import { SignOutConfirmModal } from './SignOutConfirmModal';
+import { ErrorBoundary } from './ErrorBoundary';
 import styles from './portal-shell.module.css';
 
 const NAV_GROUPS = [
@@ -81,6 +82,10 @@ export function PortalShell({ children }) {
     }
     if (isAdminRole(user.role)) {
       router.replace(isMasterAdminRole(user.role) ? '/admin/master' : '/admin/dashboard');
+      return;
+    }
+    if (user.status === 'PENDING_DELETION' || user.status === 'AWAITING_SETTLEMENT') {
+      router.replace('/account-deletion-pending');
     }
   }, [hydrated, accessToken, user, router]);
   React.useEffect(() => {
@@ -127,6 +132,7 @@ export function PortalShell({ children }) {
       label: 'Portfolio',
       icon: <LayoutDashboard className="h-[18px] w-[18px]" />,
       active: isRouteActive('/dashboard'),
+      tourId: 'dock-dashboard',
       onSelect: () => {
         setMobileNavOpen(false);
         router.push('/dashboard');
@@ -137,6 +143,7 @@ export function PortalShell({ children }) {
       label: 'Deposit',
       icon: <ArrowDownToLine className="h-[18px] w-[18px]" />,
       active: isRouteActive('/deposit'),
+      tourId: 'dock-deposit',
       onSelect: () => {
         setMobileNavOpen(false);
         router.push('/deposit');
@@ -147,6 +154,7 @@ export function PortalShell({ children }) {
       label: 'Vaults',
       icon: <TrendingUp className="h-[18px] w-[18px]" />,
       active: isRouteActive('/investments') || isRouteActive('/interest-history'),
+      tourId: 'dock-investments',
       onSelect: () => {
         setMobileNavOpen(false);
         router.push('/investments');
@@ -157,6 +165,7 @@ export function PortalShell({ children }) {
       label: 'Withdraw',
       icon: <ArrowUpFromLine className="h-[18px] w-[18px]" />,
       active: isRouteActive('/withdraw'),
+      tourId: 'dock-withdraw',
       onSelect: () => {
         setMobileNavOpen(false);
         router.push('/withdraw');
@@ -174,6 +183,7 @@ export function PortalShell({ children }) {
         isRouteActive('/profile') ||
         isRouteActive('/security'),
       badge: unreadCount,
+      tourId: 'dock-more',
       onSelect: () => setMobileNavOpen(!mobileNavOpen),
     },
   ];
@@ -286,7 +296,7 @@ export function PortalShell({ children }) {
 
         <main ref={contentScrollAreaRef} className={styles.contentScrollArea}>
           <div className={styles.contentInner}>
-            {children}
+            <ErrorBoundary>{children}</ErrorBoundary>
             {/* Native Mobile Dock Safe-Area Clearance Spacer across all customer views */}
             <div className={styles.mobileDockClearance} aria-hidden="true" />
           </div>

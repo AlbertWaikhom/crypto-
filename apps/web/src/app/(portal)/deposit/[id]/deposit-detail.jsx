@@ -10,6 +10,15 @@ import { Button, CopyButton, formatUsdt, StatusBadge } from '@navrix/ui';
 import { bscTxHashSchema } from '@navrix/validation';
 import { apiRequest, ClientApiError } from '../../../../lib/api';
 import styles from './deposit-detail.module.css';
+function fileToDataUrl(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error('Failed to read screenshot file.'));
+    reader.readAsDataURL(file);
+  });
+}
+
 export default function DepositDetailPage() {
   const params = useParams();
   const depositId = params.id;
@@ -34,17 +43,20 @@ export default function DepositDetailPage() {
     }
     setSubmitting(true);
     try {
-      const formData = new FormData();
-      formData.append('transactionHash', parsedHash.data);
-      if (notes.trim()) {
-        formData.append('notes', notes.trim());
-      }
+      let screenshotBase64;
+      let screenshotMimeType;
       if (screenshot) {
-        formData.append('screenshot', screenshot);
+        screenshotBase64 = await fileToDataUrl(screenshot);
+        screenshotMimeType = screenshot.type || 'image/png';
       }
       await apiRequest(`/deposits/${depositId}/submit-payment`, {
         method: 'POST',
-        body: formData,
+        body: JSON.stringify({
+          transactionHash: parsedHash.data,
+          notes: notes.trim() || undefined,
+          screenshotBase64,
+          screenshotMimeType,
+        }),
       });
       await Promise.all([
         queryClient.invalidateQueries({
@@ -74,6 +86,16 @@ export default function DepositDetailPage() {
       await navigator.clipboard.writeText(text);
     }
   };
+  const instructionText = React.useMemo(() => {
+    const raw = deposit?.paymentInstructions;
+    if (!raw) return null;
+    if (typeof raw === 'string') return raw;
+    if (typeof raw === 'object') {
+      return raw.networkInstructions || raw.warning || raw.reviewNotice || null;
+    }
+    return null;
+  }, [deposit]);
+
   if (isLoading || !deposit) {
     return <div className="py-16 text-center text-sm opacity-70">Loading deposit record...</div>;
   }
@@ -128,12 +150,12 @@ export default function DepositDetailPage() {
             </Button>
           </div>
 
-          {deposit.paymentInstructions ? (
+          {instructionText ? (
             <div className="mt-4 rounded-xl border border-sky-500/40 bg-sky-500/10 p-3.5 text-xs text-sky-200">
               <div className="font-semibold text-sky-300 mb-1">
                 Payment Instructions ({deposit.networkLabel || deposit.network}):
               </div>
-              <div>{deposit.paymentInstructions}</div>
+              <div>{instructionText}</div>
             </div>
           ) : null}
 

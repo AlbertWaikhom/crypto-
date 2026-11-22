@@ -23,6 +23,12 @@ import {
 } from 'lucide-react';
 import { apiRequest } from '../../../lib/api';
 import { useToast } from '../../../components/ToastProvider';
+import {
+  buildQueryString,
+  PaginationBar,
+  TableToolbar,
+  useDebouncedValue,
+} from '../../../components/TableControls';
 import styles from './referrals.module.css';
 
 const TIER_META = [
@@ -59,12 +65,46 @@ export default function ReferralsPage() {
   const [expandedNodes, setExpandedNodes] = React.useState(new Set());
   const [showQrModal, setShowQrModal] = React.useState(false);
 
+  const [histPage, setHistPage] = React.useState(1);
+  const [histLimit, setHistLimit] = React.useState(10);
+  const [histSearch, setHistSearch] = React.useState('');
+  const [histLevel, setHistLevel] = React.useState('');
+  const [histSort, setHistSort] = React.useState('createdAt:desc');
+  const debouncedHistSearch = useDebouncedValue(histSearch, 300);
+
+  const [hSortBy, hSortOrder] = histSort.split(':');
+  const histQueryParams = React.useMemo(
+    () => ({
+      paginated: 1,
+      page: histPage,
+      limit: histLimit,
+      q: debouncedHistSearch || undefined,
+      level: histLevel || undefined,
+      sortBy: hSortBy,
+      sortOrder: hSortOrder,
+    }),
+    [histPage, histLimit, debouncedHistSearch, histLevel, hSortBy, hSortOrder],
+  );
+
+  const { data: histResp, isFetching: histLoading } = useQuery({
+    queryKey: ['referrals-history', histQueryParams],
+    queryFn: () => apiRequest(`/referrals/history${buildQueryString(histQueryParams)}`),
+    placeholderData: (prev) => prev,
+  });
+
   const { data, isLoading, error, refetch } = useQuery({
     queryKey: ['referrals-overview'],
     queryFn: () => apiRequest('/referrals/overview'),
   });
 
   const referralData = data?.data || data;
+  const commissionItems = histResp?.items ?? referralData?.recentCommissions ?? [];
+  const histPagination = histResp?.pagination || {
+    page: histPage,
+    limit: histLimit,
+    totalRecords: histResp?.total ?? commissionItems.length,
+    totalPages: Math.max(1, Math.ceil((histResp?.total ?? commissionItems.length) / histLimit)),
+  };
 
   // Initialize all nodes as expanded by default on first load
   React.useEffect(() => {
@@ -601,12 +641,55 @@ export default function ReferralsPage() {
         <div className={styles.tableHeaderRow}>
           <div className={styles.cardHeaderTitle}>
             <Award className="w-5 h-5 text-amber-400" />
-            Referral Rewards Payout & Audit History
+            Referral Rewards Payout &amp; Audit History
           </div>
-          <span className="text-xs text-slate-400">
-            {referralData?.recentCommissions?.length || 0} Transactions
-          </span>
+          <span className="text-xs text-slate-400">{histPagination.totalRecords} Transactions</span>
         </div>
+
+        <TableToolbar
+          searchValue={histSearch}
+          onSearchChange={(val) => {
+            setHistSearch(val);
+            setHistPage(1);
+          }}
+          searchPlaceholder="Search Commission UID, Investor UID, or Name..."
+          statusValue={histLevel}
+          onStatusChange={(val) => {
+            setHistLevel(val);
+            setHistPage(1);
+          }}
+          statusOptions={[
+            { value: '', label: 'All Tiers (L1–L10)' },
+            ...TIER_META.map((t) => ({
+              value: String(t.level),
+              label: `Level ${t.level} (${t.rate}%)`,
+            })),
+          ]}
+          sortValue={histSort}
+          onSortChange={(val) => {
+            setHistSort(val);
+            setHistPage(1);
+          }}
+          sortOptions={[
+            { value: 'createdAt:desc', label: 'Newest First' },
+            { value: 'createdAt:asc', label: 'Oldest First' },
+            { value: 'commissionAmount:desc', label: 'Highest Reward' },
+            { value: 'level:asc', label: 'Tier Level' },
+          ]}
+          pdfConfig={{
+            endpoint: '/referrals/history',
+            queryParams: histQueryParams,
+            mode: 'portal',
+            filenameBase: 'navrix-referral-rewards',
+          }}
+          onReset={() => {
+            setHistSearch('');
+            setHistLevel('');
+            setHistSort('createdAt:desc');
+            setHistPage(1);
+          }}
+        />
+
         <div className={styles.tableWrapper}>
           <table className={styles.dataTable}>
             <thead>
@@ -622,13 +705,17 @@ export default function ReferralsPage() {
               </tr>
             </thead>
             <tbody>
-              {referralData?.recentCommissions && referralData.recentCommissions.length > 0 ? (
-                referralData.recentCommissions.map((comm) => (
-                  <tr key={comm.id}>
+              {commissionItems.length > 0 ? (
+                commissionItems.map((comm) => (
+                  <tr key={comm.id || comm.commissionUid}>
                     <td className="font-mono text-amber-400 font-semibold">{comm.commissionUid}</td>
                     <td>
-                      <div className="font-medium text-slate-200">{comm.investorName}</div>
-                      <div className="text-xs text-slate-500 font-mono">{comm.investorUid}</div>
+                      <div className="font-medium text-slate-200">
+                        {comm.investor?.name || comm.investorName}
+                      </div>
+                      <div className="text-xs text-slate-500 font-mono">
+                        {comm.investor?.publicUid || comm.investorUid}
+                      </div>
                     </td>
                     <td>
                       <span
@@ -638,7 +725,7 @@ export default function ReferralsPage() {
                       </span>
                     </td>
                     <td className="font-mono text-emerald-400 font-semibold">
-                      {comm.ratePercent}%
+                      {Number(comm.ratePercent)}%
                     </td>
                     <td className="font-mono">
                       $
@@ -671,11 +758,11 @@ export default function ReferralsPage() {
                     <div className={styles.emptyStateBox}>
                       <Award className={styles.emptyStateIcon} />
                       <div className="text-sm font-semibold text-slate-300">
-                        No referral commission payouts yet
+                        No referral commission payouts found
                       </div>
                       <p className="text-xs text-slate-500">
-                        Commissions appear here immediately when an investor in your network
-                        activates a vault plan.
+                        Commissions matching your filters or earned when affiliates activate vaults
+                        appear here.
                       </p>
                     </div>
                   </td>
@@ -684,6 +771,20 @@ export default function ReferralsPage() {
             </tbody>
           </table>
         </div>
+
+        <PaginationBar
+          page={histPagination.page}
+          totalPages={histPagination.totalPages}
+          totalRecords={histPagination.totalRecords}
+          limit={histLimit}
+          onPageChange={setHistPage}
+          onLimitChange={(nextLim) => {
+            setHistLimit(nextLim);
+            setHistPage(1);
+          }}
+          loading={histLoading}
+          itemLabel="commissions"
+        />
       </div>
 
       {/* QR Code Modal */}

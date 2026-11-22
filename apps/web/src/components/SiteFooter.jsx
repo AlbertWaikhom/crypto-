@@ -8,20 +8,19 @@ import { BRAND_CONFIG } from '@navrix/config';
 import { Button } from '@navrix/ui';
 import styles from './site-footer.module.css';
 
-const CAPITAL_ENGINES = [
-  { id: 'botxp', name: 'Botxp', role: 'Semi-Auto Algo' },
-  { id: 'tradex03', name: 'Tradex0.3', role: 'High-Alpha' },
-  { id: 'arb24x5', name: 'ARB24x5', role: '24/5 Hedge' },
-  { id: 'novex-portfolio', name: 'Novex Portfolio', role: 'USDT Vaults' },
-  { id: 'funded-master', name: 'Funded Master', role: 'Prop Capital' },
+const PORTAL_NAV_LINKS = [
+  { href: '/investments', label: 'Vault Plans', role: 'USDT Yields' },
+  { href: '/deposit', label: 'BEP-20 Deposit', role: '12-Block SLA' },
+  { href: '/withdraw', label: 'Withdrawals', role: 'Escrow Lock' },
+  { href: '/referrals', label: 'Refer & Earn', role: '10 Levels' },
+  { href: '/security', label: 'Security & 2FA', role: 'TOTP Auth' },
 ];
 
 const RESEARCH_AND_PORTAL = [
-  { href: '/ecosystem?engine=volatility-blaze', label: 'Volatility Blaze', badge: 'Signals' },
-  { href: '/ecosystem?engine=stockarth-academy', label: 'Stockarth Academy', badge: 'Equities' },
-  { href: '/ecosystem?engine=finup-global', label: 'Finup Global', badge: 'Live FX' },
-  { href: '/#markets', label: 'Stock & BND Markets' },
+  { href: '/#markets', label: 'Live Markets & Telemetry', badge: 'Live' },
   { href: '/#how-it-works', label: 'How It Works' },
+  { href: '/#security', label: 'Multi-Sig Custody' },
+  { href: '/register', label: 'Create Sovereign Account' },
 ];
 
 export function SiteFooter({ hideTopCta = false }) {
@@ -101,21 +100,21 @@ export function SiteFooter({ hideTopCta = false }) {
             </div>
           </div>
 
-          {/* Column 2: Systematic & Capital Engines */}
+          {/* Column 2: Investor Portal & Vaults */}
           <div className={styles.navCol}>
-            <div className={styles.colHeader}>Capital & Algo Engines</div>
+            <div className={styles.colHeader}>Investor Portal</div>
             <ul className={styles.linkList}>
-              {CAPITAL_ENGINES.map((eng) => (
-                <li key={eng.id}>
-                  <Link href={`/ecosystem?engine=${eng.id}`} className={styles.footerLink}>
-                    <span>{eng.name}</span>
-                    <span className={styles.linkRoleBadge}>{eng.role}</span>
+              {PORTAL_NAV_LINKS.map((item) => (
+                <li key={item.href}>
+                  <Link href={item.href} className={styles.footerLink}>
+                    <span>{item.label}</span>
+                    <span className={styles.linkRoleBadge}>{item.role}</span>
                   </Link>
                 </li>
               ))}
               <li>
-                <Link href="/ecosystem" className={styles.footerLinkHighlight}>
-                  <span>All 8 Engines</span>
+                <Link href="/dashboard" className={styles.footerLinkHighlight}>
+                  <span>Command Dashboard</span>
                   <ArrowRight size={13} />
                 </Link>
               </li>

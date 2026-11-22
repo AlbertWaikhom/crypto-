@@ -8,9 +8,12 @@ import {
   ArrowDownToLine,
   ArrowUpFromLine,
   Blocks,
+  Clock,
   Coins,
   Crown,
   FileSpreadsheet,
+  Gavel,
+  Layers,
   LayoutDashboard,
   LogOut,
   Menu,
@@ -31,6 +34,7 @@ import { adminApi } from '../lib/api';
 import { AdminHeader } from './AdminHeader';
 import { InteractiveTutorialTour } from '../../components/InteractiveTutorialTour';
 import { SignOutConfirmModal } from '../../components/SignOutConfirmModal';
+import { ErrorBoundary } from '../../components/ErrorBoundary';
 import styles from './admin-shell.module.css';
 
 const UNIFIED_LOGIN_URL = '/login';
@@ -91,7 +95,8 @@ const ADMIN_GROUPS: AdminNavGroup[] = [
         masterOnly: false,
         tourId: 'admin-investments',
       },
-      { href: '/admin/interest', label: 'Interest Engine', icon: Coins, masterOnly: false },
+      { href: '/admin/vaults', label: 'Vault Management', icon: Layers, masterOnly: false },
+      { href: '/admin/interest', label: 'Yield Management', icon: Coins, masterOnly: false },
     ],
   },
   {
@@ -119,6 +124,18 @@ const ADMIN_GROUPS: AdminNavGroup[] = [
         masterOnly: false,
       },
       { href: '/admin/audit-logs', label: 'Audit Trail', icon: ScrollText, masterOnly: false },
+      {
+        href: '/admin/account-deletions',
+        label: 'Deletion Requests',
+        icon: Clock,
+        masterOnly: false,
+      },
+      {
+        href: '/admin/terminations',
+        label: 'Termination History',
+        icon: Gavel,
+        masterOnly: false,
+      },
     ],
   },
   {
@@ -257,6 +274,7 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
       active:
         mobileOpen ||
         isRouteActive('/admin/wallets') ||
+        isRouteActive('/admin/vaults') ||
         isRouteActive('/admin/investments') ||
         isRouteActive('/admin/interest') ||
         isRouteActive('/admin/ledger') ||
@@ -376,7 +394,7 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
 
         <main className={styles.contentScrollArea}>
           <div className={styles.contentInner}>
-            {children}
+            <ErrorBoundary>{children}</ErrorBoundary>
             {/* Native Mobile Dock Safe-Area Clearance Spacer across all admin views */}
             <div className={styles.mobileDockClearance} aria-hidden="true" />
           </div>

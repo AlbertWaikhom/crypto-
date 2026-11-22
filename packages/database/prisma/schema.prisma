@@ -5,7 +5,8 @@
 // =============================================================================
 
 generator client {
-  provider = "prisma-client-js"
+  provider      = "prisma-client-js"
+  binaryTargets = ["native", "rhel-openssl-3.0.x", "debian-openssl-1.1.x"]
 }
 
 datasource db {
@@ -24,6 +25,30 @@ enum UserStatus {
   ACTIVE
   SUSPENDED
   PENDING_VERIFICATION
+  PENDING_DELETION
+  AWAITING_SETTLEMENT
+  ADMIN_TERMINATED
+  DELETION_PROCESSING
+  DELETED
+}
+
+enum AccountDeletionStatus {
+  PENDING_DELETION
+  RESTORED
+  AWAITING_SETTLEMENT
+  PROCESSING
+  PERMANENTLY_CLOSED
+  FAILED
+}
+
+enum TerminationReasonCategory {
+  SUSPECTED_FRAUD_OR_CRIMINAL_ACTIVITY
+  MISLEADING_OR_FRAUDULENT_CONDUCT
+  VIOLENCE_THREATS_OR_HARASSMENT
+  TERMS_AND_CONDITIONS_VIOLATION
+  SUSPICIOUS_FINANCIAL_ACTIVITY
+  ACCOUNT_ABUSE_OR_MISUSE
+  OTHER
 }
 
 enum DepositStatus {
@@ -33,6 +58,7 @@ enum DepositStatus {
   UNDER_REVIEW
   APPROVED
   REJECTED
+  FAILED_VERIFICATION
   EXPIRED
   CANCELLED
 }
@@ -46,6 +72,8 @@ enum LedgerTransactionType {
   FEE
   REFUND
   COMMISSION
+  VAULT_ALLOCATION
+  PRINCIPAL_RELEASE
 }
 
 enum LedgerDirection {
@@ -54,6 +82,7 @@ enum LedgerDirection {
 }
 
 enum InvestmentStatus {
+  PENDING
   ACTIVE
   MATURED
   COMPLETED
@@ -120,6 +149,9 @@ model User {
   payoutWalletNetwork   String    @default("BNB_SMART_CHAIN") @map("payout_wallet_network") @db.VarChar(32)
   payoutWalletUpdatedAt DateTime? @map("payout_wallet_updated_at")
   payoutWalletLockUntil DateTime? @map("payout_wallet_lock_until")
+  deletionRequestedAt DateTime?  @map("deletion_requested_at")
+  deletionDeadlineAt  DateTime?  @map("deletion_deadline_at")
+  anonymizedAt        DateTime?  @map("anonymized_at")
   lastLoginAt         DateTime?  @map("last_login_at")
   createdAt           DateTime   @default(now()) @map("created_at")
   updatedAt           DateTime   @updatedAt @map("updated_at")
@@ -142,6 +174,9 @@ model User {
   referralCommissionsGenerated ReferralCommission[] @relation("InvestorCommissions")
   notifications       Notification[]
   auditLogs           AuditLog[]
+  deletionRequests    AccountDeletionRequest[]
+  terminationsReceived AdminAccountTermination[] @relation("TerminationTargetUser")
+  terminationsIssued   AdminAccountTermination[] @relation("TerminationAdminUser")
 
   @@index([referredById])
   @@index([role, status])
@@ -206,7 +241,9 @@ model Wallet {
   userId            String        @map("user_id") @db.Char(36)
   asset             String        @default("USDT") @db.VarChar(16)
   availableBalance  Decimal       @default(0) @map("available_balance") @db.Decimal(24, 8)
+  availableProfit   Decimal       @default(0) @map("available_profit") @db.Decimal(24, 8)
   lockedBalance     Decimal       @default(0) @map("locked_balance") @db.Decimal(24, 8)
+  lockedProfit      Decimal       @default(0) @map("locked_profit") @db.Decimal(24, 8)
   investedBalance   Decimal       @default(0) @map("invested_balance") @db.Decimal(24, 8)
   pendingWithdrawal Decimal       @default(0) @map("pending_withdrawal") @db.Decimal(24, 8)
   version           Int           @default(1)
@@ -246,6 +283,7 @@ model LedgerEntry {
   @@index([userId, createdAt])
   @@index([referenceType, referenceId])
   @@index([transactionType, createdAt])
+  @@index([createdAt])
   @@map("ledger_entries")
 }
 
@@ -287,25 +325,28 @@ model Deposit {
   investment       Investment?
 
   @@index([userId, status])
+  @@index([userId, createdAt])
   @@index([status, createdAt])
+  @@index([createdAt])
   @@index([reviewDeadline])
   @@map("deposits")
 }
 
 model PaymentSubmission {
-  id                   String   @id @default(uuid()) @db.Char(36)
-  depositId            String   @unique @map("deposit_id") @db.Char(36)
-  userId               String   @map("user_id") @db.Char(36)
-  transactionHash      String   @unique @map("transaction_hash") @db.VarChar(80)
-  screenshotStorageKey String?  @map("screenshot_storage_key") @db.VarChar(255)
-  screenshotMimeType   String?  @map("screenshot_mime_type") @db.VarChar(64)
-  screenshotSizeBytes  Int?     @map("screenshot_size_bytes")
-  notes                String?  @db.VarChar(500)
-  submittedIp          String?  @map("submitted_ip") @db.VarChar(64)
-  createdAt            DateTime @default(now()) @map("created_at")
+  id                   String    @id @default(uuid()) @db.Char(36)
+  depositId            String    @unique @map("deposit_id") @db.Char(36)
+  userId               String    @map("user_id") @db.Char(36)
+  transactionHash      String    @unique @map("transaction_hash") @db.VarChar(80)
+  screenshotStorageKey String?   @map("screenshot_storage_key") @db.VarChar(255)
+  screenshotMimeType   String?   @map("screenshot_mime_type") @db.VarChar(64)
+  screenshotSizeBytes  Int?      @map("screenshot_size_bytes")
+  notes                String?   @db.VarChar(500)
+  submittedTxTime      DateTime? @map("submitted_tx_time")
+  submittedIp          String?   @map("submitted_ip") @db.VarChar(64)
+  createdAt            DateTime  @default(now()) @map("created_at")
 
-  deposit              Deposit  @relation(fields: [depositId], references: [id], onDelete: Restrict)
-  user                 User     @relation(fields: [userId], references: [id], onDelete: Restrict)
+  deposit              Deposit   @relation(fields: [depositId], references: [id], onDelete: Restrict)
+  user                 User      @relation(fields: [userId], references: [id], onDelete: Restrict)
 
   @@index([userId])
   @@map("payment_submissions")
@@ -341,55 +382,75 @@ model BlockchainTransaction {
   @@index([toAddress])
   @@index([fromAddress])
   @@index([isValid, createdAt])
+  @@index([verifiedAt])
   @@map("blockchain_transactions")
 }
 
 model InvestmentPlan {
-  id                   String                   @id @default(uuid()) @db.Char(36)
-  code                 String                   @unique @db.VarChar(64)
-  name                 String                   @db.VarChar(120)
-  description          String?                  @db.VarChar(500)
-  interestModel        InterestCalculationModel @map("interest_model")
-  interestRate         Decimal                  @map("interest_rate") @db.Decimal(12, 4)
-  calculationFrequency String                   @map("calculation_frequency") @db.VarChar(32)
-  durationDays         Int                      @map("duration_days")
-  minAmount            Decimal                  @map("min_amount") @db.Decimal(24, 8)
-  maxAmount            Decimal                  @map("max_amount") @db.Decimal(24, 8)
-  startDate            DateTime?                @map("start_date")
-  endDate              DateTime?                @map("end_date")
-  isActive             Boolean                  @default(true) @map("is_active")
-  createdAt            DateTime                 @default(now()) @map("created_at")
-  updatedAt            DateTime                 @updatedAt @map("updated_at")
+  id                     String                   @id @default(uuid()) @db.Char(36)
+  code                   String                   @unique @db.VarChar(64)
+  name                   String                   @db.VarChar(120)
+  description            String?                  @db.VarChar(500)
+  interestModel          InterestCalculationModel @map("interest_model")
+  interestRate           Decimal                  @map("interest_rate") @db.Decimal(12, 4)
+  indicativeMinRate      Decimal?                 @map("indicative_min_rate") @db.Decimal(12, 4)
+  indicativeMaxRate      Decimal?                 @map("indicative_max_rate") @db.Decimal(12, 4)
+  maxCumulativeYieldRate Decimal?                 @map("max_cumulative_yield_rate") @db.Decimal(12, 4)
+  calculationFrequency   String                   @map("calculation_frequency") @db.VarChar(32)
+  durationDays           Int                      @map("duration_days")
+  minAmount              Decimal                  @map("min_amount") @db.Decimal(24, 8)
+  maxAmount              Decimal                  @map("max_amount") @db.Decimal(24, 8)
+  supportedAssets        String                   @default("USDT") @map("supported_assets") @db.VarChar(120)
+  supportedNetworks      String                   @default("BNB_SMART_CHAIN") @map("supported_networks") @db.VarChar(120)
+  yieldCreditPolicy      String                   @default("ADMIN_MANUAL") @map("yield_credit_policy") @db.VarChar(48)
+  minProfitWithdrawal    Decimal?                 @map("min_profit_withdrawal") @db.Decimal(24, 8)
+  termsText              String?                  @map("terms_text") @db.Text
+  startDate              DateTime?                @map("start_date")
+  endDate                DateTime?                @map("end_date")
+  isActive               Boolean                  @default(true) @map("is_active")
+  isPaused               Boolean                  @default(false) @map("is_paused")
+  isArchived             Boolean                  @default(false) @map("is_archived")
+  createdAt              DateTime                 @default(now()) @map("created_at")
+  updatedAt              DateTime                 @updatedAt @map("updated_at")
 
-  investments          Investment[]
+  investments            Investment[]
 
   @@map("investment_plans")
 }
 
 model Investment {
-  id              String                   @id @default(uuid()) @db.Char(36)
-  investmentUid   String                   @unique @map("investment_uid") @db.VarChar(40)
-  userId          String                   @map("user_id") @db.Char(36)
-  depositId       String                   @unique @map("deposit_id") @db.Char(36)
-  planId          String?                  @map("plan_id") @db.Char(36)
-  principalAmount Decimal                  @map("principal_amount") @db.Decimal(24, 8)
-  asset           String                   @default("USDT") @db.VarChar(16)
-  startDate       DateTime                 @map("start_date")
-  maturityDate    DateTime                 @map("maturity_date")
-  interestModel   InterestCalculationModel @map("interest_model")
-  interestRate    Decimal                  @map("interest_rate") @db.Decimal(12, 4)
-  interestAmount  Decimal                  @default(0) @map("interest_amount") @db.Decimal(24, 8)
-  status          InvestmentStatus         @default(ACTIVE)
-  createdAt       DateTime                 @default(now()) @map("created_at")
-  updatedAt       DateTime                 @updatedAt @map("updated_at")
+  id                       String                   @id @default(uuid()) @db.Char(36)
+  investmentUid            String                   @unique @map("investment_uid") @db.VarChar(40)
+  userId                   String                   @map("user_id") @db.Char(36)
+  depositId                String?                  @unique @map("deposit_id") @db.Char(36)
+  planId                   String?                  @map("plan_id") @db.Char(36)
+  principalAmount          Decimal                  @map("principal_amount") @db.Decimal(24, 8)
+  asset                    String                   @default("USDT") @db.VarChar(16)
+  startDate                DateTime                 @map("start_date")
+  maturityDate             DateTime                 @map("maturity_date")
+  interestModel            InterestCalculationModel @map("interest_model")
+  interestRate             Decimal                  @map("interest_rate") @db.Decimal(12, 4)
+  interestAmount           Decimal                  @default(0) @map("interest_amount") @db.Decimal(24, 8)
+  status                   InvestmentStatus         @default(ACTIVE)
+  maturedAt                DateTime?                @map("matured_at")
+  principalReleasedAt      DateTime?                @map("principal_released_at")
+  principalReleaseLedgerId String?                  @map("principal_release_ledger_id") @db.VarChar(64)
+  termsSnapshot            Json?                    @map("terms_snapshot")
+  cancelledAt              DateTime?                @map("cancelled_at")
+  cancelReason             String?                  @map("cancel_reason") @db.VarChar(300)
+  createdAt                DateTime                 @default(now()) @map("created_at")
+  updatedAt                DateTime                 @updatedAt @map("updated_at")
 
-  user            User                     @relation(fields: [userId], references: [id], onDelete: Restrict)
-  deposit         Deposit                  @relation(fields: [depositId], references: [id], onDelete: Restrict)
-  plan            InvestmentPlan?          @relation(fields: [planId], references: [id], onDelete: SetNull)
-  interestRecords InterestRecord[]
-  referralCommissions ReferralCommission[]
+  user                     User                     @relation(fields: [userId], references: [id], onDelete: Restrict)
+  deposit                  Deposit?                 @relation(fields: [depositId], references: [id], onDelete: Restrict)
+  plan                     InvestmentPlan?          @relation(fields: [planId], references: [id], onDelete: SetNull)
+  interestRecords          InterestRecord[]
+  referralCommissions      ReferralCommission[]
 
   @@index([userId, status])
+  @@index([userId, createdAt])
+  @@index([status, createdAt])
+  @@index([createdAt])
   @@index([maturityDate])
   @@map("investments")
 }
@@ -417,6 +478,7 @@ model InterestRecord {
 
   @@unique([investmentId, periodKey])
   @@index([userId, creditedAt])
+  @@index([creditedAt])
   @@map("interest_records")
 }
 
@@ -430,6 +492,8 @@ model Withdrawal {
   asset              String                 @default("USDT") @db.VarChar(16)
   network            String                 @default("BNB_SMART_CHAIN") @db.VarChar(32)
   destinationAddress String                 @map("destination_address") @db.VarChar(64)
+  profitPortion      Decimal                @default(0) @map("profit_portion") @db.Decimal(24, 8)
+  sourceBucket       String                 @default("AUTO") @map("source_bucket") @db.VarChar(24)
   transactionHash    String?                @unique @map("transaction_hash") @db.VarChar(80)
   adminId            String?                @map("admin_id") @db.Char(36)
   status             WithdrawalStatus       @default(PENDING_REVIEW)
@@ -444,7 +508,9 @@ model Withdrawal {
   blockchainTx       BlockchainTransaction?
 
   @@index([userId, status])
+  @@index([userId, createdAt])
   @@index([status, createdAt])
+  @@index([createdAt])
   @@map("withdrawals")
 }
 
@@ -485,6 +551,7 @@ model AuditLog {
   @@index([adminId, createdAt])
   @@index([action, createdAt])
   @@index([targetType, targetId])
+  @@index([createdAt])
   @@map("audit_logs")
 }
 
@@ -550,5 +617,85 @@ model ReferralCommission {
   @@index([investmentId])
   @@index([createdAt])
   @@map("referral_commissions")
+}
+
+model AccountDeletionRequest {
+  id                       String                @id @default(uuid()) @db.Char(36)
+  requestUid               String                @unique @map("request_uid") @db.VarChar(40)
+  userId                   String                @map("user_id") @db.Char(36)
+  userUid                  String                @map("user_uid") @db.VarChar(32)
+  userNameSnapshot         String                @map("user_name_snapshot") @db.VarChar(120)
+  userEmailSnapshot        String                @map("user_email_snapshot") @db.VarChar(191)
+  requestedBy              String                @default("USER") @map("requested_by") @db.VarChar(32)
+  requestedAt              DateTime              @default(now()) @map("requested_at")
+  recoveryDeadline         DateTime              @map("recovery_deadline")
+  restoredAt               DateTime?             @map("restored_at")
+  processingStartedAt      DateTime?             @map("processing_started_at")
+  completedAt              DateTime?             @map("completed_at")
+  status                   AccountDeletionStatus @default(PENDING_DELETION)
+  acknowledgmentAccepted   Boolean               @default(true) @map("acknowledgment_accepted")
+  hasPendingFinancials     Boolean               @default(false) @map("has_pending_financials")
+  settlementBlockerSummary String?               @map("settlement_blocker_summary") @db.VarChar(500)
+  financialSnapshot        Json?                 @map("financial_snapshot")
+  lastError                String?               @map("last_error") @db.Text
+  ipAddress                String?               @map("ip_address") @db.VarChar(64)
+  createdAt                DateTime              @default(now()) @map("created_at")
+  updatedAt                DateTime              @updatedAt @map("updated_at")
+
+  user                     User                  @relation(fields: [userId], references: [id], onDelete: Restrict)
+
+  @@index([userId, status])
+  @@index([status, recoveryDeadline])
+  @@index([createdAt])
+  @@map("account_deletion_requests")
+}
+
+model AdminAccountTermination {
+  id                  String                    @id @default(uuid()) @db.Char(36)
+  terminationUid      String                    @unique @map("termination_uid") @db.VarChar(40)
+  targetUserId        String                    @map("target_user_id") @db.Char(36)
+  targetUserUid       String                    @map("target_user_uid") @db.VarChar(32)
+  targetNameSnapshot  String                    @map("target_name_snapshot") @db.VarChar(120)
+  targetEmailSnapshot String                    @map("target_email_snapshot") @db.VarChar(191)
+  adminUserId         String                    @map("admin_user_id") @db.Char(36)
+  adminUserUid        String                    @map("admin_user_uid") @db.VarChar(32)
+  reasonCategory      TerminationReasonCategory @map("reason_category")
+  reasonCategoryLabel String                    @map("reason_category_label") @db.VarChar(120)
+  reasonDescription   String                    @map("reason_description") @db.Text
+  previousStatus      UserStatus                @map("previous_status")
+  resultingStatus     UserStatus                @map("resulting_status")
+  settlementStatus    String                    @map("settlement_status") @db.VarChar(40)
+  financialSnapshot   Json?                     @map("financial_snapshot")
+  terminatedAt        DateTime                  @default(now()) @map("terminated_at")
+  closureCompletedAt  DateTime?                 @map("closure_completed_at")
+  ipAddress           String?                   @map("ip_address") @db.VarChar(64)
+  createdAt           DateTime                  @default(now()) @map("created_at")
+
+  targetUser          User                      @relation("TerminationTargetUser", fields: [targetUserId], references: [id], onDelete: Restrict)
+  adminUser           User                      @relation("TerminationAdminUser", fields: [adminUserId], references: [id], onDelete: Restrict)
+
+  @@index([targetUserId])
+  @@index([adminUserId])
+  @@index([settlementStatus, terminatedAt])
+  @@index([terminatedAt])
+  @@map("admin_account_terminations")
+}
+
+model EmailDispatchLog {
+  id           String    @id @default(uuid()) @db.Char(36)
+  eventKey     String    @unique @map("event_key") @db.VarChar(128)
+  recipient    String    @db.VarChar(191)
+  subject      String    @db.VarChar(255)
+  htmlBody     String    @map("html_body") @db.LongText
+  status       String    @default("PENDING") @db.VarChar(24)
+  attempts     Int       @default(0)
+  lastError    String?   @map("last_error") @db.VarChar(500)
+  nextRetryAt  DateTime? @map("next_retry_at")
+  sentAt       DateTime? @map("sent_at")
+  createdAt    DateTime  @default(now()) @map("created_at")
+  updatedAt    DateTime  @updatedAt @map("updated_at")
+
+  @@index([status, nextRetryAt])
+  @@map("email_dispatch_logs")
 }
 

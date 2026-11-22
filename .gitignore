@@ -10,8 +10,10 @@ build/
 out/
 coverage/
 *.tsbuildinfo
+backend/src/express-app.cjs
 
 # Environment & Database Connection / Credential Files (NEVER commit to Git)
+.ssh/
 .env
 .env.*
 **/.env

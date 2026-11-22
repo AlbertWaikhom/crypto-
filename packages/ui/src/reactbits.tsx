@@ -745,6 +745,7 @@ export interface MobileDockItem {
   active?: boolean;
   badge?: number;
   accent?: boolean;
+  tourId?: string;
   onSelect: () => void;
 }
 
@@ -792,6 +793,7 @@ export function MobileDock({ items, dockId = 'nv-mobile-dock', className }: Mobi
             <button
               key={item.id}
               type="button"
+              data-tour={item.tourId || `dock-${item.id}`}
               onClick={item.onSelect}
               aria-current={isActive ? 'page' : undefined}
               style={{

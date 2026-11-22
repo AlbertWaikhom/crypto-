@@ -65,8 +65,8 @@ export function Hero29() {
           </p>
 
           <div className={styles.ctaGroup}>
-            <Link href="/ecosystem" className={styles.primaryWhiteBtn}>
-              Explore ecosystem
+            <Link href="/#markets" className={styles.primaryWhiteBtn}>
+              Explore markets
             </Link>
 
             <Link href="/login" className={styles.secondaryTextBtn}>

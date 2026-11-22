@@ -56,6 +56,7 @@ export default function AuthCallbackPage() {
         completeAuthSession({
           accessToken: token,
           user: me,
+          accountDeletion: me.accountDeletion || null,
           router,
           toast,
           welcomeTitle: isNew

@@ -1,10 +1,6 @@
 import { HttpStatus, Injectable } from '@nestjs/common';
 import * as QRCode from 'qrcode';
-import {
-  DepositStatus,
-  nextReadableUid,
-  Prisma,
-} from '@navrix/database';
+import { DepositStatus, nextReadableUid, Prisma } from '@navrix/database';
 import { BLOCKCHAIN_DEFAULTS } from '@navrix/config';
 import { isAdminRole, NotificationEventType } from '@navrix/types';
 import { bscTxHashSchema } from '@navrix/validation';
@@ -15,6 +11,20 @@ import { StorageService, StoredScreenshotMetadata } from '../storage/storage.ser
 import { BlockchainApiService } from '../blockchain/blockchain.module';
 import { NotificationsService } from '../notifications/notifications.service';
 import { DepositStateService } from './deposit-state.service';
+import {
+  buildDateRangeFilter,
+  buildDeterministicOrderBy,
+  buildPaginationMeta,
+  MAX_PDF_EXPORT_ROWS,
+  parsePaginationQuery,
+} from '../common/pagination';
+import {
+  formatPdfAmount,
+  formatPdfTimestampUtc,
+  generateNavrixPdfBuffer,
+  sendPdfResponse,
+} from '../common/pdf-export';
+import type { Response } from 'express';
 
 @Injectable()
 export class DepositsService {
@@ -61,7 +71,7 @@ export class DepositsService {
     const runtime = await this.settingsService.getRuntimeSettings();
     const qr = await this.buildDepositQrPayload(runtime.receivingWalletAddress);
     const plans = await this.prisma.investmentPlan.findMany({
-      where: { isActive: true },
+      where: { isActive: true, isArchived: false },
       orderBy: { minAmount: 'asc' },
     });
 
@@ -83,6 +93,11 @@ export class DepositsService {
     amount: number;
     network?: string;
     planCode?: string;
+    transactionHash?: string;
+    submittedTxTime?: string;
+    notes?: string;
+    screenshotFile?: { buffer: Buffer; mimetype: string; size: number };
+    ipAddress?: string;
   }) {
     const runtime = await this.settingsService.getRuntimeSettings();
     if (runtime.maintenanceMode || !runtime.depositsEnabled) {
@@ -93,7 +108,12 @@ export class DepositsService {
       );
     }
 
-    if (params.network && params.network !== 'BNB_SMART_CHAIN') {
+    const rawNet = String(params.network || 'BNB_SMART_CHAIN')
+      .trim()
+      .toUpperCase();
+    const isSupportedBsc =
+      rawNet === 'BNB_SMART_CHAIN' || rawNet === 'BEP20' || rawNet === 'BEP-20' || rawNet === 'BSC';
+    if (!isSupportedBsc) {
       throw new AppException(
         'UNSUPPORTED_NETWORK',
         'Only BNB Smart Chain (BEP-20) is supported for USDT deposits.',
@@ -113,22 +133,56 @@ export class DepositsService {
       );
     }
 
-    if (params.planCode) {
+    const normalizedPlanCode = params.planCode
+      ? String(params.planCode).trim().toUpperCase()
+      : null;
+
+    if (normalizedPlanCode && normalizedPlanCode !== 'WALLET_ONLY') {
       const plan = await this.prisma.investmentPlan.findUnique({
-        where: { code: params.planCode },
+        where: { code: normalizedPlanCode },
       });
-      if (!plan || !plan.isActive) {
+      if (!plan || !plan.isActive || plan.isArchived || plan.isPaused) {
         throw new AppException(
           'INVALID_INVESTMENT_PLAN',
-          'Selected investment plan does not exist or is inactive.',
+          'Selected investment plan does not exist or is currently unavailable.',
           HttpStatus.BAD_REQUEST,
         );
       }
     }
 
-    const expiresAt = new Date(
-      Date.now() + runtime.depositExpiryMinutes * 60_000,
-    );
+    // Optional single-step TxHash validation + duplicate check BEFORE creating deposit
+    const rawTxHash = params.transactionHash ? String(params.transactionHash).trim() : '';
+    let normalizedHash: string | null = null;
+    if (rawTxHash) {
+      const hashParse = bscTxHashSchema.safeParse(rawTxHash);
+      if (!hashParse.success) {
+        throw new AppException(
+          'INVALID_TRANSACTION_HASH',
+          hashParse.error.issues[0]?.message ||
+            'Enter a valid 66-character BNB Smart Chain transaction hash (0x...).',
+          HttpStatus.BAD_REQUEST,
+        );
+      }
+      normalizedHash = hashParse.data.toLowerCase();
+
+      const [dupSubmission, dupChainTx] = await Promise.all([
+        this.prisma.paymentSubmission.findUnique({
+          where: { transactionHash: normalizedHash },
+        }),
+        this.prisma.blockchainTransaction.findUnique({
+          where: { transactionHash: normalizedHash },
+        }),
+      ]);
+      if (dupSubmission || dupChainTx) {
+        throw new AppException(
+          'DUPLICATE_TRANSACTION_HASH',
+          'This blockchain transaction hash has already been used and cannot credit another deposit.',
+          HttpStatus.CONFLICT,
+        );
+      }
+    }
+
+    const expiresAt = new Date(Date.now() + runtime.depositExpiryMinutes * 60_000);
     const requestedDecimal = new Prisma.Decimal(params.amount.toFixed(8));
 
     const deposit = await this.prisma.$transaction(async (tx) => {
@@ -141,7 +195,7 @@ export class DepositsService {
           token: 'USDT',
           network: 'BNB_SMART_CHAIN',
           receivingAddress: runtime.receivingWalletAddress,
-          planCode: params.planCode || null,
+          planCode: normalizedPlanCode,
           status: DepositStatus.PENDING_PAYMENT,
           cryptoAmount: requestedDecimal,
           cryptoCurrency: 'USDT',
@@ -149,6 +203,26 @@ export class DepositsService {
         },
       });
     });
+
+    if (normalizedHash) {
+      const submittedResult = await this.submitPayment({
+        userId: params.userId,
+        depositUidOrId: deposit.id,
+        transactionHash: normalizedHash,
+        submittedTxTime: params.submittedTxTime,
+        notes: params.notes,
+        screenshotFile: params.screenshotFile,
+        ipAddress: params.ipAddress,
+      });
+      const qr = await this.buildDepositQrPayload(
+        deposit.receivingAddress,
+        deposit.requestedAmount.toFixed(2),
+      );
+      return {
+        ...submittedResult,
+        paymentInstructions: qr,
+      };
+    }
 
     const qr = await this.buildDepositQrPayload(
       deposit.receivingAddress,
@@ -161,17 +235,94 @@ export class DepositsService {
     };
   }
 
-  async listUserDeposits(userId: string) {
-    const items = await this.prisma.deposit.findMany({
-      where: { userId },
-      orderBy: { createdAt: 'desc' },
-      include: {
-        submission: true,
-        blockchainTx: true,
-        investment: true,
-      },
+  async listUserDeposits(userId: string, rawQuery: Record<string, unknown> = {}, res?: Response) {
+    const pq = parsePaginationQuery(rawQuery, {
+      defaultLimit: 10,
+      defaultSortBy: 'createdAt',
+      allowedSortFields: ['createdAt', 'requestedAmount', 'status'],
     });
-    return items.map((d) => this.formatDeposit(d));
+    const where: Prisma.DepositWhereInput = { userId };
+    if (pq.status) where.status = pq.status as DepositStatus;
+    if (pq.q) {
+      where.OR = [
+        { depositUid: { contains: pq.q } },
+        { receivingAddress: { contains: pq.q } },
+        { submission: { is: { transactionHash: { contains: pq.q } } } },
+      ];
+    }
+    const createdRange = buildDateRangeFilter(pq.dateFrom, pq.dateTo);
+    if (createdRange) where.createdAt = createdRange;
+
+    if (!pq.isPaginated && !pq.isPdfExport) {
+      const items = await this.prisma.deposit.findMany({
+        where,
+        orderBy: buildDeterministicOrderBy(pq.sortBy, pq.sortOrder),
+        include: { submission: true, blockchainTx: true, investment: true },
+      });
+      return items.map((d) => this.formatDeposit(d));
+    }
+
+    const total = await this.prisma.deposit.count({ where });
+    const pagination = buildPaginationMeta(pq.page, pq.limit, total);
+    const take =
+      pq.isPdfExport && pq.exportScope === 'all' ? MAX_PDF_EXPORT_ROWS : pagination.limit;
+    const skip =
+      pq.isPdfExport && pq.exportScope === 'all' ? 0 : (pagination.page - 1) * pagination.limit;
+
+    const rawItems = await this.prisma.deposit.findMany({
+      where,
+      orderBy: buildDeterministicOrderBy(pq.sortBy, pq.sortOrder),
+      skip,
+      take,
+      include: { submission: true, blockchainTx: true, investment: true },
+    });
+    const formatted = rawItems.map((d) => this.formatDeposit(d));
+
+    if (pq.isPdfExport && res) {
+      const filters: string[] = [];
+      if (pq.status) filters.push(`Status=${pq.status}`);
+      if (pq.q) filters.push(`Search="${pq.q}"`);
+      const pdf = await generateNavrixPdfBuffer({
+        title: 'Deposit Transaction History Report',
+        subtitle: 'Personal USDT Deposit Submissions & Verification Status',
+        reportType: 'USER_DEPOSIT_HISTORY',
+        scopeLabel:
+          pq.exportScope === 'all'
+            ? `All Filtered Records (${formatted.length} of ${total})`
+            : `Current Page ${pagination.page} (${formatted.length} rows)`,
+        appliedFilters: filters,
+        totalMatchedRecords: total,
+        rows: formatted,
+        filenamePrefix: 'navrix-deposit-history',
+        columns: [
+          { header: 'Deposit ID', width: 95, value: (r) => r.depositUid },
+          {
+            header: 'Amount',
+            width: 85,
+            align: 'right',
+            value: (r) => formatPdfAmount(r.verifiedAmount || r.requestedAmount, r.token || 'USDT'),
+          },
+          { header: 'Network', width: 85, value: (r) => r.networkLabel || r.network },
+          { header: 'Tx Hash', width: 175, value: (r) => r.transactionHash || 'Pending' },
+          { header: 'Status', width: 85, value: (r) => r.status },
+          {
+            header: 'Date',
+            width: 105,
+            value: (r) => formatPdfTimestampUtc(r.submittedAt || r.createdAt),
+          },
+        ],
+      });
+      sendPdfResponse(res, pdf, 'navrix-deposit-history');
+      return { __rawStream: true };
+    }
+
+    return {
+      items: formatted,
+      total,
+      page: pagination.page,
+      limit: pagination.limit,
+      pagination,
+    };
   }
 
   async getUserDepositByUid(userId: string, uidOrId: string) {
@@ -210,6 +361,7 @@ export class DepositsService {
     userId: string;
     depositUidOrId: string;
     transactionHash: string;
+    submittedTxTime?: string;
     notes?: string;
     screenshotFile?: { buffer: Buffer; mimetype: string; size: number };
     ipAddress?: string;
@@ -228,10 +380,7 @@ export class DepositsService {
     const deposit = await this.prisma.deposit.findFirst({
       where: {
         userId: params.userId,
-        OR: [
-          { depositUid: params.depositUidOrId },
-          { id: params.depositUidOrId },
-        ],
+        OR: [{ depositUid: params.depositUidOrId }, { id: params.depositUidOrId }],
       },
       include: { submission: true },
     });
@@ -253,10 +402,7 @@ export class DepositsService {
     }
 
     if (deposit.expiresAt < new Date()) {
-      this.depositStateService.assertTransition(
-        deposit.status,
-        DepositStatus.EXPIRED,
-      );
+      this.depositStateService.assertTransition(deposit.status, DepositStatus.EXPIRED);
       await this.prisma.deposit.update({
         where: { id: deposit.id },
         data: { status: DepositStatus.EXPIRED },
@@ -288,29 +434,25 @@ export class DepositsService {
 
     let screenshotMeta: StoredScreenshotMetadata | null = null;
     if (params.screenshotFile) {
-      screenshotMeta = await this.storageService.savePaymentScreenshot(
-        params.screenshotFile,
-      );
+      screenshotMeta = await this.storageService.savePaymentScreenshot(params.screenshotFile);
     }
 
     const runtime = await this.settingsService.getRuntimeSettings();
     const submittedAt = new Date();
-    const reviewDeadline = new Date(
-      submittedAt.getTime() + runtime.reviewSlaHours * 3600_000,
-    );
+    const reviewDeadline = new Date(submittedAt.getTime() + runtime.reviewSlaHours * 3600_000);
 
     // Step 1: Transition PENDING_PAYMENT -> PAYMENT_SUBMITTED atomically
-    this.depositStateService.assertTransition(
-      deposit.status,
-      DepositStatus.PAYMENT_SUBMITTED,
-    );
+    this.depositStateService.assertTransition(deposit.status, DepositStatus.PAYMENT_SUBMITTED);
 
     await this.prisma.$transaction(async (tx) => {
+      const parsedTxTime = params.submittedTxTime ? new Date(params.submittedTxTime) : null;
       await tx.paymentSubmission.create({
         data: {
           depositId: deposit.id,
           userId: params.userId,
           transactionHash: normalizedHash,
+          submittedTxTime:
+            parsedTxTime && !Number.isNaN(parsedTxTime.getTime()) ? parsedTxTime : null,
           screenshotStorageKey: screenshotMeta?.storageKey || null,
           screenshotMimeType: screenshotMeta?.mimeType || null,
           screenshotSizeBytes: screenshotMeta?.sizeBytes || null,
@@ -354,10 +496,7 @@ export class DepositsService {
       ? DepositStatus.BLOCKCHAIN_DETECTED
       : DepositStatus.UNDER_REVIEW;
 
-    this.depositStateService.assertTransition(
-      DepositStatus.PAYMENT_SUBMITTED,
-      nextStatus,
-    );
+    this.depositStateService.assertTransition(DepositStatus.PAYMENT_SUBMITTED, nextStatus);
 
     const updatedDeposit = await this.prisma.$transaction(async (tx) => {
       await tx.blockchainTransaction.upsert({
@@ -451,10 +590,7 @@ export class DepositsService {
   }) {
     const deposit = await this.prisma.deposit.findFirst({
       where: {
-        OR: [
-          { depositUid: params.depositUidOrId },
-          { id: params.depositUidOrId },
-        ],
+        OR: [{ depositUid: params.depositUidOrId }, { id: params.depositUidOrId }],
       },
       include: { submission: true },
     });
@@ -467,10 +603,7 @@ export class DepositsService {
       );
     }
 
-    if (
-      deposit.userId !== params.requesterId &&
-      !isAdminRole(params.requesterRole)
-    ) {
+    if (deposit.userId !== params.requesterId && !isAdminRole(params.requesterRole)) {
       throw new AppException(
         'FORBIDDEN_SCREENSHOT_ACCESS',
         'You are not authorized to access this payment screenshot.',
@@ -505,6 +638,7 @@ export class DepositsService {
     createdAt: Date;
     submission?: {
       transactionHash: string;
+      submittedTxTime: Date | null;
       screenshotStorageKey: string | null;
       notes: string | null;
       createdAt: Date;
@@ -536,9 +670,7 @@ export class DepositsService {
     return {
       depositUid: deposit.depositUid,
       requestedAmount: deposit.requestedAmount.toFixed(2),
-      verifiedAmount: deposit.verifiedAmount
-        ? deposit.verifiedAmount.toFixed(2)
-        : null,
+      verifiedAmount: deposit.verifiedAmount ? deposit.verifiedAmount.toFixed(2) : null,
       token: deposit.token,
       network: deposit.network,
       networkLabel: BLOCKCHAIN_DEFAULTS.networkDisplayName,
@@ -553,6 +685,7 @@ export class DepositsService {
       createdAt: deposit.createdAt,
       hasScreenshot: Boolean(deposit.submission?.screenshotStorageKey),
       transactionHash: deposit.submission?.transactionHash || null,
+      submittedTxTime: deposit.submission?.submittedTxTime || null,
       notes: deposit.submission?.notes || null,
       blockchainVerification: deposit.blockchainTx
         ? {

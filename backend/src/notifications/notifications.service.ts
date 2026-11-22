@@ -2,6 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { Prisma, PrismaTransactionClient } from '@navrix/database';
 import { NotificationEventType } from '@navrix/types';
 import { PrismaService } from '../common/prisma.service';
+import { buildDeterministicOrderBy, buildPaginationMeta } from '../common/pagination';
 
 export interface NotificationChannelAdapter {
   readonly channelName: 'EMAIL' | 'SMS' | 'PUSH';
@@ -62,9 +63,7 @@ export class NotificationsService {
         channel: 'IN_APP',
         title: params.title,
         message: params.message,
-        metadata: params.metadata
-          ? (params.metadata as Prisma.InputJsonValue)
-          : Prisma.JsonNull,
+        metadata: params.metadata ? (params.metadata as Prisma.InputJsonValue) : Prisma.JsonNull,
       },
     });
 
@@ -83,19 +82,31 @@ export class NotificationsService {
     return created;
   }
 
-  async listForUser(userId: string, limit = 40) {
-    const [items, unreadCount] = await Promise.all([
-      this.prisma.notification.findMany({
-        where: { userId },
-        orderBy: { createdAt: 'desc' },
-        take: Math.min(100, limit),
-      }),
-      this.prisma.notification.count({
-        where: { userId, isRead: false },
-      }),
-    ]);
+  async listForUser(userId: string, page = 1, limit = 10, unreadOnly = false) {
+    const safeLimit = Math.min(100, Math.max(1, limit || 10));
+    const where: Prisma.NotificationWhereInput = { userId };
+    if (unreadOnly) where.isRead = false;
 
-    return { items, unreadCount };
+    const [total, unreadCount] = await Promise.all([
+      this.prisma.notification.count({ where }),
+      this.prisma.notification.count({ where: { userId, isRead: false } }),
+    ]);
+    const pagination = buildPaginationMeta(Math.max(1, page || 1), safeLimit, total);
+    const items = await this.prisma.notification.findMany({
+      where,
+      orderBy: buildDeterministicOrderBy('createdAt', 'desc'),
+      skip: (pagination.page - 1) * pagination.limit,
+      take: pagination.limit,
+    });
+
+    return {
+      items,
+      unreadCount,
+      total,
+      page: pagination.page,
+      limit: pagination.limit,
+      pagination,
+    };
   }
 
   async markRead(userId: string, notificationId: string) {
@@ -114,4 +125,3 @@ export class NotificationsService {
     return { updatedCount: res.count };
   }
 }
-

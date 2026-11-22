@@ -102,11 +102,22 @@ export function StatusBadge({ status, className }: StatusBadgeProps) {
   let palette = 'bg-slate-500/15 text-slate-300 border-slate-500/30';
 
   if (
-    ['APPROVED', 'COMPLETED', 'ACTIVE', 'VERIFIED', 'CREDITED', 'DEPOSIT', 'INTEREST'].includes(
-      normalized,
-    )
+    [
+      'APPROVED',
+      'COMPLETED',
+      'ACTIVE',
+      'VERIFIED',
+      'CREDITED',
+      'DEPOSIT',
+      'INTEREST',
+      'PRINCIPAL_RELEASE',
+      'RESTORED',
+      'SETTLED_AND_CLOSED',
+    ].includes(normalized)
   ) {
     palette = 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35';
+  } else if (['MATURED', 'VAULT_ALLOCATION'].includes(normalized)) {
+    palette = 'bg-sky-500/15 text-sky-300 border-sky-500/35';
   } else if (
     [
       'PENDING_PAYMENT',
@@ -116,10 +127,27 @@ export function StatusBadge({ status, className }: StatusBadgeProps) {
       'PENDING_REVIEW',
       'PROCESSING',
       'PENDING',
+      'CONFIRMING',
+      'PENDING_VERIFICATION',
+      'PENDING_DELETION',
+      'AWAITING_SETTLEMENT',
+      'DELETION_PROCESSING',
     ].includes(normalized)
   ) {
     palette = 'bg-amber-500/15 text-amber-300 border-amber-500/35';
-  } else if (['REJECTED', 'FAILED', 'SUSPENDED', 'EXPIRED', 'CANCELLED'].includes(normalized)) {
+  } else if (
+    [
+      'REJECTED',
+      'FAILED',
+      'FAILED_VERIFICATION',
+      'SUSPENDED',
+      'EXPIRED',
+      'CANCELLED',
+      'ADMIN_TERMINATED',
+      'DELETED',
+      'PERMANENTLY_CLOSED',
+    ].includes(normalized)
+  ) {
     palette = 'bg-rose-500/15 text-rose-300 border-rose-500/35';
   }
 

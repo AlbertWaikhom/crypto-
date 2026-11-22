@@ -12,6 +12,10 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { BLOCKCHAIN_DEFAULTS } from '@navrix/config';
 import { AppModule } from '../src/app.module';
 import { PrismaService } from '../src/common/prisma.service';
+import {
+  processExpiredDeletionRequests,
+  restorePendingDeletionAccount,
+} from '../src/common/account-deletion';
 
 const VALID_1X1_PNG = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=',
@@ -27,8 +31,10 @@ describe('NAVRIX Live MySQL End-to-End API & Financial Transaction Suite', () =>
   const aliceEmail = `e2e.alice.${runHex}@navrix.local`;
   const bobEmail = `e2e.bob.${runHex}@navrix.local`;
   const validDepositTxHash = `0x7777777777777777777777777777777777777777777777777777${runHex}`;
+  const bobOneStepTxHash = `0x5555555555555555555555555555555555555555555555555555${runHex}`;
   const revertedDepositTxHash = `0xfa11000000000000000000000000000000000000000000000000${runHex}`;
   const outboundWithdrawalTxHash = `0x9999999999999999999999999999999999999999999999999999${runHex}`;
+  const e2ePlanCode = `E2E-VAULT-${runHex.toUpperCase()}`;
 
   let masterToken = '';
   let adminToken = '';
@@ -37,10 +43,14 @@ describe('NAVRIX Live MySQL End-to-End API & Financial Transaction Suite', () =>
   let bobToken = '';
 
   let approvedDepositUid = '';
+  let bobDepositUid = '';
+  let bobVaultInvUid = '';
   let rejectedDepositUid = '';
   let activeInvestmentUid = '';
   let rejectedWithdrawalUid = '';
   let completedWithdrawalUid = '';
+  const extraCleanupUserIds: string[] = [];
+  const extraCleanupAuditIds: string[] = [];
 
   beforeAll(async () => {
     tempUploadDir = fs.mkdtempSync(path.join(os.tmpdir(), 'navrix-uploads-'));
@@ -48,8 +58,7 @@ describe('NAVRIX Live MySQL End-to-End API & Financial Transaction Suite', () =>
     process.env.GOOGLE_OAUTH_MODE = 'MOCK';
     process.env.PRIVATE_UPLOAD_DIR = tempUploadDir;
     process.env.UPLOAD_STORAGE_DIR = tempUploadDir;
-    process.env.RECEIVING_WALLET_ADDRESS =
-      BLOCKCHAIN_DEFAULTS.defaultReceivingAddress;
+    process.env.RECEIVING_WALLET_ADDRESS = BLOCKCHAIN_DEFAULTS.defaultReceivingAddress;
 
     const moduleRef = await Test.createTestingModule({
       imports: [AppModule],
@@ -77,22 +86,32 @@ describe('NAVRIX Live MySQL End-to-End API & Financial Transaction Suite', () =>
           where: { key: 'DEPOSITS_ENABLED' },
           data: { value: 'true' },
         })
-        .catch(() => { });
+        .catch(() => {});
 
       // Clean up isolated E2E test-run records from live MySQL while preserving real/seeded accounts
       const testUsers = await prisma.user.findMany({
         where: { email: { in: [aliceEmail, bobEmail] } },
         select: { id: true, publicUid: true },
       });
-      const userIds = testUsers.map((u) => u.id);
+      const userIds = Array.from(new Set([...testUsers.map((u) => u.id), ...extraCleanupUserIds]));
 
       if (userIds.length > 0) {
+        await prisma.accountDeletionRequest.deleteMany({ where: { userId: { in: userIds } } });
+        await prisma.adminAccountTermination.deleteMany({
+          where: { targetUserId: { in: userIds } },
+        });
         await prisma.interestRecord.deleteMany({ where: { userId: { in: userIds } } });
         await prisma.investment.deleteMany({ where: { userId: { in: userIds } } });
         await prisma.blockchainTransaction.deleteMany({
           where: {
             transactionHash: {
-              in: [validDepositTxHash, revertedDepositTxHash, outboundWithdrawalTxHash],
+              in: [
+                validDepositTxHash,
+                bobOneStepTxHash,
+                revertedDepositTxHash,
+                outboundWithdrawalTxHash,
+                `0x3333333333333333333333333333333333333333333333333333${runHex}`,
+              ],
             },
           },
         });
@@ -109,10 +128,14 @@ describe('NAVRIX Live MySQL End-to-End API & Financial Transaction Suite', () =>
         const targetIds = [
           ...testUsers.map((u) => u.publicUid),
           approvedDepositUid,
+          bobDepositUid,
+          bobVaultInvUid,
           rejectedDepositUid,
           activeInvestmentUid,
           rejectedWithdrawalUid,
           completedWithdrawalUid,
+          e2ePlanCode,
+          ...extraCleanupAuditIds,
         ].filter(Boolean);
 
         if (targetIds.length > 0) {
@@ -123,6 +146,8 @@ describe('NAVRIX Live MySQL End-to-End API & Financial Transaction Suite', () =>
 
         await prisma.user.deleteMany({ where: { id: { in: userIds } } });
       }
+
+      await prisma.investmentPlan.deleteMany({ where: { code: e2ePlanCode } }).catch(() => {});
     }
 
     if (app) {
@@ -133,503 +158,974 @@ describe('NAVRIX Live MySQL End-to-End API & Financial Transaction Suite', () =>
     }
   }, 60_000);
 
-  it(
-    '1. Registers users in live MySQL with readable USR-XXXXXX IDs, verifies email, logs in via Email & Google OAuth, and enforces refresh-token rotation + replay revocation',
-    async () => {
-      const regAlice = await request(app.getHttpServer())
-        .post('/api/v1/auth/register')
-        .send({
-          name: 'Alice Live MySQL Investor',
-          email: aliceEmail,
-          phone: '+1 555 010 1001',
-          password: 'NavrixUser2026!',
-          acceptTerms: true,
-          country: 'Singapore',
-        })
-        .expect(201);
+  it('1. Registers users in live MySQL with readable USR-XXXXXX IDs, verifies email, logs in via Email & Google OAuth, and enforces refresh-token rotation + replay revocation', async () => {
+    const regAlice = await request(app.getHttpServer())
+      .post('/api/v1/auth/register')
+      .send({
+        name: 'Alice Live MySQL Investor',
+        email: aliceEmail,
+        phone: '+1 555 010 1001',
+        password: 'NavrixUser2026!',
+        acceptTerms: true,
+        country: 'Singapore',
+      })
+      .expect(201);
 
-      expect(regAlice.body.success).toBe(true);
-      expect(regAlice.body.data.user.uid).toMatch(/^USR-\d{6}$/);
-      expect(regAlice.body.data.user.passwordHash).toBeUndefined();
-      const verifyToken = regAlice.body.data.verificationTokenPreview;
-      expect(typeof verifyToken).toBe('string');
+    expect(regAlice.body.success).toBe(true);
+    expect(regAlice.body.data.user.uid).toMatch(/^USR-\d{6}$/);
+    expect(regAlice.body.data.user.passwordHash).toBeUndefined();
+    const verifyToken = regAlice.body.data.verificationTokenPreview;
+    expect(typeof verifyToken).toBe('string');
 
-      await request(app.getHttpServer())
-        .post('/api/v1/auth/verify-email')
-        .send({ token: verifyToken })
-        .expect(200);
+    await request(app.getHttpServer())
+      .post('/api/v1/auth/verify-email')
+      .send({ token: verifyToken })
+      .expect(200);
 
-      const loginAlice = await request(app.getHttpServer())
-        .post('/api/v1/auth/login')
-        .send({
-          email: aliceEmail,
-          password: 'NavrixUser2026!',
-        })
-        .expect(200);
+    const loginAlice = await request(app.getHttpServer())
+      .post('/api/v1/auth/login')
+      .send({
+        email: aliceEmail,
+        password: 'NavrixUser2026!',
+      })
+      .expect(200);
 
-      aliceToken = loginAlice.body.data.accessToken;
-      const rawCookies = loginAlice.headers['set-cookie'];
-      const setCookies: string[] = Array.isArray(rawCookies)
-        ? rawCookies
-        : rawCookies
-          ? [rawCookies]
-          : [];
-      const refreshCookie = setCookies.find((c) =>
-        c.startsWith('navrix_refresh_token='),
-      );
-      expect(refreshCookie).toBeDefined();
-      aliceRefreshToken = refreshCookie!.split(';')[0]!.split('=')[1]!;
+    aliceToken = loginAlice.body.data.accessToken;
+    const rawCookies = loginAlice.headers['set-cookie'];
+    const setCookies: string[] = Array.isArray(rawCookies)
+      ? rawCookies
+      : rawCookies
+        ? [rawCookies]
+        : [];
+    const refreshCookie = setCookies.find((c) => c.startsWith('navrix_refresh_token='));
+    expect(refreshCookie).toBeDefined();
+    aliceRefreshToken = refreshCookie!.split(';')[0]!.split('=')[1]!;
 
-      const rotated = await request(app.getHttpServer())
-        .post('/api/v1/auth/refresh')
-        .send({ refreshToken: aliceRefreshToken })
-        .expect(200);
-      expect(rotated.body.success).toBe(true);
-      aliceToken = rotated.body.data.accessToken;
+    const rotated = await request(app.getHttpServer())
+      .post('/api/v1/auth/refresh')
+      .send({ refreshToken: aliceRefreshToken })
+      .expect(200);
+    expect(rotated.body.success).toBe(true);
+    aliceToken = rotated.body.data.accessToken;
 
-      const replayed = await request(app.getHttpServer())
-        .post('/api/v1/auth/refresh')
-        .send({ refreshToken: aliceRefreshToken })
-        .expect(401);
-      expect(replayed.body.success).toBe(false);
-      expect(replayed.body.error.code).toBe('REFRESH_TOKEN_REUSE_DETECTED');
+    const replayed = await request(app.getHttpServer())
+      .post('/api/v1/auth/refresh')
+      .send({ refreshToken: aliceRefreshToken })
+      .expect(401);
+    expect(replayed.body.success).toBe(false);
+    expect(replayed.body.error.code).toBe('REFRESH_TOKEN_REUSE_DETECTED');
 
-      const relogin = await request(app.getHttpServer())
-        .post('/api/v1/auth/login')
-        .send({
-          email: aliceEmail,
-          password: 'NavrixUser2026!',
-        })
-        .expect(200);
-      aliceToken = relogin.body.data.accessToken;
+    const relogin = await request(app.getHttpServer())
+      .post('/api/v1/auth/login')
+      .send({
+        email: aliceEmail,
+        password: 'NavrixUser2026!',
+      })
+      .expect(200);
+    aliceToken = relogin.body.data.accessToken;
 
-      const googleBob = await request(app.getHttpServer())
-        .post('/api/v1/auth/google')
-        .send({
-          idToken: `mock_google_id_token_${runHex}`,
-          email: bobEmail,
-          name: 'Bob Google Live MySQL',
-        })
-        .expect(200);
-      expect(googleBob.body.data.user.uid).toMatch(/^USR-\d{6}$/);
-      expect(googleBob.body.data.user.emailVerified).toBe(true);
-      bobToken = googleBob.body.data.accessToken;
-    },
-    60_000,
-  );
+    const googleBob = await request(app.getHttpServer())
+      .post('/api/v1/auth/google')
+      .send({
+        idToken: `mock_google_id_token_${runHex}`,
+        email: bobEmail,
+        name: 'Bob Google Live MySQL',
+      })
+      .expect(200);
+    expect(googleBob.body.data.user.uid).toMatch(/^USR-\d{6}$/);
+    expect(googleBob.body.data.user.emailVerified).toBe(true);
+    bobToken = googleBob.body.data.accessToken;
+  }, 60_000);
 
-  it(
-    '2. Enforces strict backend RBAC against live MySQL roles: blocks USER from admin login and all /admin/* endpoints',
-    async () => {
-      const deniedAdminLogin = await request(app.getHttpServer())
-        .post('/api/v1/auth/login')
-        .send({
-          email: aliceEmail,
-          password: 'NavrixUser2026!',
-          requireAdmin: true,
-        })
-        .expect(403);
-      expect(deniedAdminLogin.body.error.code).toBe('ADMIN_ACCESS_DENIED');
+  it('2. Enforces strict backend RBAC against live MySQL roles: blocks USER from admin login and all /admin/* endpoints', async () => {
+    const deniedAdminLogin = await request(app.getHttpServer())
+      .post('/api/v1/auth/login')
+      .send({
+        email: aliceEmail,
+        password: 'NavrixUser2026!',
+        requireAdmin: true,
+      })
+      .expect(403);
+    expect(deniedAdminLogin.body.error.code).toBe('ADMIN_ACCESS_DENIED');
 
-      await request(app.getHttpServer())
-        .get('/api/v1/admin/dashboard')
-        .set('Authorization', `Bearer ${aliceToken}`)
-        .expect(403);
+    await request(app.getHttpServer())
+      .get('/api/v1/admin/dashboard')
+      .set('Authorization', `Bearer ${aliceToken}`)
+      .expect(403);
 
-      const adminLogin = await request(app.getHttpServer())
-        .post('/api/v1/auth/login')
-        .send({
-          email: 'admin@navrix.local',
-          password: 'StaffAdmin@123',
-          requireAdmin: true,
-        })
-        .expect(200);
-      adminToken = adminLogin.body.data.accessToken;
+    const adminLogin = await request(app.getHttpServer())
+      .post('/api/v1/auth/login')
+      .send({
+        email: 'admin@navrix.local',
+        password: 'StaffAdmin@123',
+        requireAdmin: true,
+      })
+      .expect(200);
+    adminToken = adminLogin.body.data.accessToken;
 
-      await request(app.getHttpServer())
-        .get('/api/v1/admin/master/overview')
-        .set('Authorization', `Bearer ${adminToken}`)
-        .expect(403);
+    await request(app.getHttpServer())
+      .get('/api/v1/admin/master/overview')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(403);
 
-      const masterLogin = await request(app.getHttpServer())
-        .post('/api/v1/auth/login')
-        .send({
-          email: 'masteradmin@navrix.local',
-          password: 'MasterAdmin@123',
-          requireAdmin: true,
-        })
-        .expect(200);
-      masterToken = masterLogin.body.data.accessToken;
-    },
-    60_000,
-  );
+    const masterLogin = await request(app.getHttpServer())
+      .post('/api/v1/auth/login')
+      .send({
+        email: 'masteradmin@navrix.local',
+        password: 'MasterAdmin@123',
+        requireAdmin: true,
+      })
+      .expect(200);
+    masterToken = masterLogin.body.data.accessToken;
+  }, 60_000);
 
-  it(
-    '3. Creates BEP-20 USDT deposit in live MySQL with dynamic QR & configured receiving wallet without crediting balance prematurely',
-    async () => {
-      const createRes = await request(app.getHttpServer())
-        .post('/api/v1/deposits')
-        .set('Authorization', `Bearer ${aliceToken}`)
-        .send({
-          amount: 250,
-          network: 'BNB_SMART_CHAIN',
-          planCode: 'NAVRIX-CORE-30D',
-        })
-        .expect(201);
+  it('3. Creates BEP-20 USDT deposit in live MySQL with dynamic QR & configured receiving wallet without crediting balance prematurely', async () => {
+    const createRes = await request(app.getHttpServer())
+      .post('/api/v1/deposits')
+      .set('Authorization', `Bearer ${aliceToken}`)
+      .send({
+        amount: 250,
+        network: 'BNB_SMART_CHAIN',
+        planCode: 'NAVRIX-CORE-30D',
+      })
+      .expect(201);
 
-      const dep = createRes.body.data;
-      expect(dep.depositUid).toMatch(/^DEP-\d{8}-\d{6}$/);
-      expect(dep.status).toBe('PENDING_PAYMENT');
-      expect(dep.receivingAddress).toBe(
-        BLOCKCHAIN_DEFAULTS.defaultReceivingAddress,
-      );
-      expect(dep.paymentInstructions.qrDataUrl).toMatch(
-        /^data:image\/png;base64,/,
-      );
-      expect(dep.paymentInstructions.warning).toContain(
-        'BNB Smart Chain (BEP-20)',
-      );
-      approvedDepositUid = dep.depositUid;
+    const dep = createRes.body.data;
+    expect(dep.depositUid).toMatch(/^DEP-\d{8}-\d{6}$/);
+    expect(dep.status).toBe('PENDING_PAYMENT');
+    expect(dep.receivingAddress).toBe(BLOCKCHAIN_DEFAULTS.defaultReceivingAddress);
+    expect(dep.paymentInstructions.qrDataUrl).toMatch(/^data:image\/png;base64,/);
+    expect(dep.paymentInstructions.warning).toContain('BNB Smart Chain (BEP-20)');
+    approvedDepositUid = dep.depositUid;
 
-      const walletRes = await request(app.getHttpServer())
-        .get('/api/v1/wallet')
-        .set('Authorization', `Bearer ${aliceToken}`)
-        .expect(200);
-      expect(Number(walletRes.body.data.totalBalance)).toBe(0);
-    },
-    60_000,
-  );
+    const walletRes = await request(app.getHttpServer())
+      .get('/api/v1/wallet')
+      .set('Authorization', `Bearer ${aliceToken}`)
+      .expect(200);
+    expect(Number(walletRes.body.data.totalBalance)).toBe(0);
+  }, 60_000);
 
-  it(
-    '4. Validates transaction hash, inspects screenshot magic bytes, transitions to 24h UNDER_REVIEW in MySQL, and blocks unauthorized screenshot access',
-    async () => {
-      const urlAttempt = await request(app.getHttpServer())
-        .post(`/api/v1/deposits/${approvedDepositUid}/submit-payment`)
-        .set('Authorization', `Bearer ${aliceToken}`)
-        .field('transactionHash', `https://bscscan.com/tx/${validDepositTxHash}`)
-        .expect(400);
-      expect(urlAttempt.body.error.code).toBe('INVALID_TRANSACTION_HASH');
+  it('4. Validates transaction hash, inspects screenshot magic bytes, transitions to 24h UNDER_REVIEW in MySQL, and blocks unauthorized screenshot access', async () => {
+    const urlAttempt = await request(app.getHttpServer())
+      .post(`/api/v1/deposits/${approvedDepositUid}/submit-payment`)
+      .set('Authorization', `Bearer ${aliceToken}`)
+      .field('transactionHash', `https://bscscan.com/tx/${validDepositTxHash}`)
+      .expect(400);
+    expect(urlAttempt.body.error.code).toBe('INVALID_TRANSACTION_HASH');
 
-      const spoofedFile = Buffer.from('MZ-fake-executable-payload-not-an-image');
-      const spoofAttempt = await request(app.getHttpServer())
-        .post(`/api/v1/deposits/${approvedDepositUid}/submit-payment`)
-        .set('Authorization', `Bearer ${aliceToken}`)
-        .field('transactionHash', validDepositTxHash)
-        .attach('screenshot', spoofedFile, {
-          filename: 'receipt.png',
-          contentType: 'image/png',
-        })
-        .expect(400);
-      expect(spoofAttempt.body.success).toBe(false);
+    const spoofedFile = Buffer.from('MZ-fake-executable-payload-not-an-image');
+    const spoofAttempt = await request(app.getHttpServer())
+      .post(`/api/v1/deposits/${approvedDepositUid}/submit-payment`)
+      .set('Authorization', `Bearer ${aliceToken}`)
+      .field('transactionHash', validDepositTxHash)
+      .attach('screenshot', spoofedFile, {
+        filename: 'receipt.png',
+        contentType: 'image/png',
+      })
+      .expect(400);
+    expect(spoofAttempt.body.success).toBe(false);
 
-      const submitRes = await request(app.getHttpServer())
-        .post(`/api/v1/deposits/${approvedDepositUid}/submit-payment`)
-        .set('Authorization', `Bearer ${aliceToken}`)
-        .field('transactionHash', validDepositTxHash)
-        .field('notes', 'Sent 250 USDT from Trust Wallet')
-        .attach('screenshot', VALID_1X1_PNG, {
-          filename: 'payment-proof.png',
-          contentType: 'image/png',
-        })
-        .expect(201);
+    const submitRes = await request(app.getHttpServer())
+      .post(`/api/v1/deposits/${approvedDepositUid}/submit-payment`)
+      .set('Authorization', `Bearer ${aliceToken}`)
+      .field('transactionHash', validDepositTxHash)
+      .field('notes', 'Sent 250 USDT from Trust Wallet')
+      .attach('screenshot', VALID_1X1_PNG, {
+        filename: 'payment-proof.png',
+        contentType: 'image/png',
+      })
+      .expect(201);
 
-      expect(submitRes.body.data.status).toBe('UNDER_REVIEW');
-      expect(submitRes.body.data.hasScreenshot).toBe(true);
-      expect(submitRes.body.data.reviewNotice).toContain('24 hours');
-      expect(submitRes.body.data.blockchainVerification.isValid).toBe(true);
-      expect(Number(submitRes.body.data.blockchainVerification.actualAmount)).toBe(
-        250,
-      );
+    expect(submitRes.body.data.status).toBe('UNDER_REVIEW');
+    expect(submitRes.body.data.hasScreenshot).toBe(true);
+    expect(submitRes.body.data.reviewNotice).toContain('24 hours');
+    expect(submitRes.body.data.blockchainVerification.isValid).toBe(true);
+    expect(Number(submitRes.body.data.blockchainVerification.actualAmount)).toBe(250);
 
-      await request(app.getHttpServer())
-        .get(`/api/v1/deposits/${approvedDepositUid}/screenshot`)
-        .set('Authorization', `Bearer ${bobToken}`)
-        .expect(403);
+    await request(app.getHttpServer())
+      .get(`/api/v1/deposits/${approvedDepositUid}/screenshot`)
+      .set('Authorization', `Bearer ${bobToken}`)
+      .expect(403);
 
-      const adminImg = await request(app.getHttpServer())
-        .get(`/api/v1/deposits/${approvedDepositUid}/screenshot`)
-        .set('Authorization', `Bearer ${adminToken}`)
-        .expect(200);
-      expect(adminImg.headers['content-type']).toContain('image/png');
-    },
-    60_000,
-  );
+    const adminImg = await request(app.getHttpServer())
+      .get(`/api/v1/deposits/${approvedDepositUid}/screenshot`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(200);
+    expect(adminImg.headers['content-type']).toContain('image/png');
+  }, 60_000);
 
-  it(
-    '5. Prevents duplicate transaction hash replay across users in MySQL and blocks approving reverted on-chain transactions',
-    async () => {
-      const bobDepRes = await request(app.getHttpServer())
-        .post('/api/v1/deposits')
-        .set('Authorization', `Bearer ${bobToken}`)
-        .send({ amount: 250 })
-        .expect(201);
-      rejectedDepositUid = bobDepRes.body.data.depositUid;
+  it('5. Prevents duplicate transaction hash replay across users in MySQL and blocks approving reverted on-chain transactions', async () => {
+    const bobDepRes = await request(app.getHttpServer())
+      .post('/api/v1/deposits')
+      .set('Authorization', `Bearer ${bobToken}`)
+      .send({ amount: 250 })
+      .expect(201);
+    rejectedDepositUid = bobDepRes.body.data.depositUid;
 
-      const dupAttempt = await request(app.getHttpServer())
-        .post(`/api/v1/deposits/${rejectedDepositUid}/submit-payment`)
-        .set('Authorization', `Bearer ${bobToken}`)
-        .field('transactionHash', validDepositTxHash)
-        .expect(409);
-      expect(dupAttempt.body.error.code).toBe('DUPLICATE_TRANSACTION_HASH');
+    const dupAttempt = await request(app.getHttpServer())
+      .post(`/api/v1/deposits/${rejectedDepositUid}/submit-payment`)
+      .set('Authorization', `Bearer ${bobToken}`)
+      .field('transactionHash', validDepositTxHash)
+      .expect(409);
+    expect(dupAttempt.body.error.code).toBe('DUPLICATE_TRANSACTION_HASH');
 
-      const bobSubmit = await request(app.getHttpServer())
-        .post(`/api/v1/deposits/${rejectedDepositUid}/submit-payment`)
-        .set('Authorization', `Bearer ${bobToken}`)
-        .field('transactionHash', revertedDepositTxHash)
-        .expect(201);
-      expect(bobSubmit.body.data.blockchainVerification.isValid).toBe(false);
-      expect(bobSubmit.body.data.blockchainVerification.failureCode).toBe(
-        'TX_REVERTED',
-      );
+    const bobSubmit = await request(app.getHttpServer())
+      .post(`/api/v1/deposits/${rejectedDepositUid}/submit-payment`)
+      .set('Authorization', `Bearer ${bobToken}`)
+      .field('transactionHash', revertedDepositTxHash)
+      .expect(201);
+    expect(bobSubmit.body.data.blockchainVerification.isValid).toBe(false);
+    expect(bobSubmit.body.data.blockchainVerification.failureCode).toBe('TX_REVERTED');
 
-      const badApprove = await request(app.getHttpServer())
-        .post(`/api/v1/admin/deposits/${rejectedDepositUid}/approve`)
-        .set('Authorization', `Bearer ${adminToken}`)
-        .expect(422);
-      expect(badApprove.body.error.code).toBe('BLOCKCHAIN_VERIFICATION_FAILED');
+    const badApprove = await request(app.getHttpServer())
+      .post(`/api/v1/admin/deposits/${rejectedDepositUid}/approve`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(422);
+    expect(badApprove.body.error.code).toBe('BLOCKCHAIN_VERIFICATION_FAILED');
 
-      const rejectRes = await request(app.getHttpServer())
-        .post(`/api/v1/admin/deposits/${rejectedDepositUid}/reject`)
-        .set('Authorization', `Bearer ${adminToken}`)
-        .send({ reason: 'On-chain transaction reverted (status 0).' })
-        .expect(201);
-      expect(rejectRes.body.data.status).toBe('REJECTED');
-    },
-    60_000,
-  );
+    const rejectRes = await request(app.getHttpServer())
+      .post(`/api/v1/admin/deposits/${rejectedDepositUid}/reject`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ reason: 'On-chain transaction reverted (status 0).' })
+      .expect(201);
+    expect(rejectRes.body.data.status).toBe('REJECTED');
+  }, 60_000);
 
-  it(
-    '6. Approves valid deposit with MySQL FOR UPDATE lock: re-verifies chain, posts immutable DEPOSIT ledger credit, activates INV- record, and blocks double-approval',
-    async () => {
-      const approveRes = await request(app.getHttpServer())
-        .post(`/api/v1/admin/deposits/${approvedDepositUid}/approve`)
-        .set('Authorization', `Bearer ${adminToken}`)
-        .expect(201);
+  it('6. Approves valid deposit with MySQL FOR UPDATE lock: re-verifies chain, posts immutable DEPOSIT ledger credit, activates INV- record, and blocks double-approval', async () => {
+    const approveRes = await request(app.getHttpServer())
+      .post(`/api/v1/admin/deposits/${approvedDepositUid}/approve`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(201);
 
-      expect(approveRes.body.data.deposit.status).toBe('APPROVED');
-      expect(approveRes.body.data.ledgerEntry.ledgerUid).toMatch(
-        /^LED-\d{8}-\d{6}$/,
-      );
-      expect(approveRes.body.data.ledgerEntry.transactionType).toBe('DEPOSIT');
-      expect(Number(approveRes.body.data.ledgerEntry.balanceBefore)).toBe(0);
-      expect(Number(approveRes.body.data.ledgerEntry.balanceAfter)).toBe(250);
-      expect(approveRes.body.data.investment.investmentUid).toMatch(
-        /^INV-\d{8}-\d{6}$/,
-      );
-      activeInvestmentUid = approveRes.body.data.investment.investmentUid;
+    expect(approveRes.body.data.deposit.status).toBe('APPROVED');
+    expect(approveRes.body.data.ledgerEntry.ledgerUid).toMatch(/^LED-\d{8}-\d{6}$/);
+    expect(approveRes.body.data.ledgerEntry.transactionType).toBe('DEPOSIT');
+    expect(Number(approveRes.body.data.ledgerEntry.balanceBefore)).toBe(0);
+    expect(Number(approveRes.body.data.ledgerEntry.balanceAfter)).toBe(250);
+    expect(approveRes.body.data.investment.investmentUid).toMatch(/^INV-\d{8}-\d{6}$/);
+    activeInvestmentUid = approveRes.body.data.investment.investmentUid;
 
-      const doubleApprove = await request(app.getHttpServer())
-        .post(`/api/v1/admin/deposits/${approvedDepositUid}/approve`)
-        .set('Authorization', `Bearer ${adminToken}`)
-        .expect(409);
-      expect(doubleApprove.body.error.code).toBe('DEPOSIT_ALREADY_PROCESSED');
+    const doubleApprove = await request(app.getHttpServer())
+      .post(`/api/v1/admin/deposits/${approvedDepositUid}/approve`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(409);
+    expect(doubleApprove.body.error.code).toBe('DEPOSIT_ALREADY_PROCESSED');
 
-      const ledgerCount = await prisma.ledgerEntry.count({
-        where: {
-          referenceType: 'DEPOSIT',
-          referenceId: approvedDepositUid,
-        },
+    const ledgerCount = await prisma.ledgerEntry.count({
+      where: {
+        referenceType: 'DEPOSIT',
+        referenceId: approvedDepositUid,
+      },
+    });
+    expect(ledgerCount).toBe(1);
+
+    const walletRes = await request(app.getHttpServer())
+      .get('/api/v1/wallet')
+      .set('Authorization', `Bearer ${aliceToken}`)
+      .expect(200);
+    expect(Number(walletRes.body.data.investedBalance)).toBe(250);
+    expect(Number(walletRes.body.data.totalBalance)).toBe(250);
+  }, 60_000);
+
+  it('7. Credits configurable interest into separate MySQL INTEREST ledger entries and prevents duplicate period credits', async () => {
+    const credit1 = await request(app.getHttpServer())
+      .post(`/api/v1/admin/investments/${activeInvestmentUid}/interest`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        calculationModel: 'PERCENTAGE',
+        rateOrAmount: 5,
+        periodKey: '2026-11-CYCLE-1',
+        description: 'Monthly 5% vault yield',
+      })
+      .expect(201);
+
+    expect(Number(credit1.body.data.interestRecord.amount)).toBe(12.5);
+    expect(credit1.body.data.ledgerEntry.transactionType).toBe('INTEREST');
+    expect(Number(credit1.body.data.ledgerEntry.balanceBefore)).toBe(250);
+    expect(Number(credit1.body.data.ledgerEntry.balanceAfter)).toBe(262.5);
+
+    const dupInterest = await request(app.getHttpServer())
+      .post(`/api/v1/admin/investments/${activeInvestmentUid}/interest`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        calculationModel: 'PERCENTAGE',
+        rateOrAmount: 5,
+        periodKey: '2026-11-cycle-1',
+      })
+      .expect(409);
+    expect(dupInterest.body.error.code).toBe('DUPLICATE_INTEREST_PERIOD');
+
+    const credit2 = await request(app.getHttpServer())
+      .post(`/api/v1/admin/investments/${activeInvestmentUid}/interest`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        calculationModel: 'FIXED_AMOUNT',
+        rateOrAmount: 40,
+        periodKey: '2026-11-BONUS',
+      })
+      .expect(201);
+    expect(Number(credit2.body.data.ledgerEntry.balanceAfter)).toBe(302.5);
+  }, 60_000);
+
+  it('8. Full Withdrawal Lifecycle in live MySQL: blocks overdraft, locks balance on request, unlocks on rejection, and posts final WITHDRAWAL debit with outbound tx hash on completion', async () => {
+    const destWallet = '0x71C7656EC7ab88b098defB751B7401B5f6d8976F';
+
+    const overWithdraw = await request(app.getHttpServer())
+      .post('/api/v1/withdrawals')
+      .set('Authorization', `Bearer ${aliceToken}`)
+      .send({
+        amount: 100,
+        destinationAddress: destWallet,
+      })
+      .expect(400);
+    expect(overWithdraw.body.error.code).toBe('INSUFFICIENT_AVAILABLE_BALANCE');
+
+    // 1st withdrawal (25 USDT) -> locks 25 USDT (available: 27.50, locked: 25.00)
+    const w1Res = await request(app.getHttpServer())
+      .post('/api/v1/withdrawals')
+      .set('Authorization', `Bearer ${aliceToken}`)
+      .send({
+        amount: 25,
+        destinationAddress: destWallet,
+      })
+      .expect(201);
+    rejectedWithdrawalUid = w1Res.body.data.withdrawalUid;
+    expect(rejectedWithdrawalUid).toMatch(/^WDR-\d{8}-\d{6}$/);
+
+    const lockedCheck = await request(app.getHttpServer())
+      .get('/api/v1/wallet')
+      .set('Authorization', `Bearer ${aliceToken}`)
+      .expect(200);
+    expect(Number(lockedCheck.body.data.availableBalance)).toBe(27.5);
+    expect(Number(lockedCheck.body.data.lockedBalance)).toBe(25);
+
+    // Admin rejects WDR-1 -> atomically unlocks 25 USDT back to availableBalance (52.50)
+    await request(app.getHttpServer())
+      .post(`/api/v1/admin/withdrawals/${rejectedWithdrawalUid}/reject`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ reason: 'Destination wallet verification requested by user.' })
+      .expect(201);
+
+    const unlockedCheck = await request(app.getHttpServer())
+      .get('/api/v1/wallet')
+      .set('Authorization', `Bearer ${aliceToken}`)
+      .expect(200);
+    expect(Number(unlockedCheck.body.data.availableBalance)).toBe(52.5);
+    expect(Number(unlockedCheck.body.data.lockedBalance)).toBe(0);
+
+    // 2nd withdrawal (30 USDT) -> Approve -> Complete with outbound BSC tx hash
+    const w2Res = await request(app.getHttpServer())
+      .post('/api/v1/withdrawals')
+      .set('Authorization', `Bearer ${aliceToken}`)
+      .send({
+        amount: 30,
+        destinationAddress: destWallet,
+      })
+      .expect(201);
+    completedWithdrawalUid = w2Res.body.data.withdrawalUid;
+
+    await request(app.getHttpServer())
+      .post(`/api/v1/admin/withdrawals/${completedWithdrawalUid}/approve`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(201);
+
+    const completeRes = await request(app.getHttpServer())
+      .post(`/api/v1/admin/withdrawals/${completedWithdrawalUid}/complete`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ transactionHash: outboundWithdrawalTxHash })
+      .expect(201);
+
+    expect(completeRes.body.data.withdrawal.status).toBe('COMPLETED');
+    expect(completeRes.body.data.ledgerEntry.transactionType).toBe('WITHDRAWAL');
+    expect(completeRes.body.data.ledgerEntry.direction).toBe('DEBIT');
+    expect(Number(completeRes.body.data.ledgerEntry.balanceBefore)).toBe(302.5);
+    expect(Number(completeRes.body.data.ledgerEntry.balanceAfter)).toBe(272.5);
+
+    // Final Alice wallet check: available = 22.50, locked = 0.00, invested = 250.00, total = 272.50
+    const finalWallet = await request(app.getHttpServer())
+      .get('/api/v1/wallet')
+      .set('Authorization', `Bearer ${aliceToken}`)
+      .expect(200);
+    expect(Number(finalWallet.body.data.availableBalance)).toBe(22.5);
+    expect(Number(finalWallet.body.data.lockedBalance)).toBe(0);
+    expect(Number(finalWallet.body.data.investedBalance)).toBe(250);
+    expect(Number(finalWallet.body.data.totalBalance)).toBe(272.5);
+  }, 60_000);
+
+  it('9. Verifies Master Admin solvency reconciliation (0.00000000 discrepancy across all MySQL wallets & ledger entries), emergency circuit breakers, and immutable audit trail', async () => {
+    const masterOverview = await request(app.getHttpServer())
+      .get('/api/v1/admin/master/overview')
+      .set('Authorization', `Bearer ${masterToken}`)
+      .expect(200);
+
+    const rec = masterOverview.body.data.reconciliation;
+    expect(rec.isReconciled).toBe(true);
+    expect(rec.discrepancy).toBe('0.00000000');
+
+    await request(app.getHttpServer())
+      .post('/api/v1/admin/master/circuit-breaker')
+      .set('Authorization', `Bearer ${masterToken}`)
+      .send({ key: 'DEPOSITS_ENABLED', enabled: false })
+      .expect(201);
+
+    const pausedDep = await request(app.getHttpServer())
+      .post('/api/v1/deposits')
+      .set('Authorization', `Bearer ${aliceToken}`)
+      .send({ amount: 50 })
+      .expect(503);
+    expect(pausedDep.body.error.code).toBe('DEPOSITS_TEMPORARILY_PAUSED');
+
+    await request(app.getHttpServer())
+      .post('/api/v1/admin/master/circuit-breaker')
+      .set('Authorization', `Bearer ${masterToken}`)
+      .send({ key: 'DEPOSITS_ENABLED', enabled: true })
+      .expect(201);
+
+    const audits = await request(app.getHttpServer())
+      .get('/api/v1/admin/audit-logs?limit=100')
+      .set('Authorization', `Bearer ${masterToken}`)
+      .expect(200);
+
+    const actions = audits.body.data.items.map((a: { action: string }) => a.action);
+    expect(actions).toContain('ADMIN_LOGIN');
+    expect(actions).toContain('DEPOSIT_VERIFIED');
+    expect(actions).toContain('DEPOSIT_APPROVED');
+    expect(actions).toContain('DEPOSIT_REJECTED');
+    expect(actions).toContain('INTEREST_CREATED');
+    expect(actions).toContain('WITHDRAWAL_REJECTED');
+    expect(actions).toContain('WITHDRAWAL_APPROVED');
+    expect(actions).toContain('WITHDRAWAL_COMPLETED');
+    expect(actions).toContain('EMERGENCY_PAUSE_TOGGLED');
+  }, 60_000);
+
+  it('10. Admin Vault Plan CRUD (create, edit, pause/resume) & One-Step WALLET_ONLY Deposit Flow (Scenario E & F)', async () => {
+    // Create configurable vault plan
+    const createdPlan = await request(app.getHttpServer())
+      .post('/api/v1/admin/investment-plans')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        code: e2ePlanCode,
+        name: 'E2E Core Yield Vault (30D)',
+        description: 'Isolated test vault plan',
+        interestModel: 'PERCENTAGE',
+        interestRate: 4,
+        indicativeMinRate: 2,
+        indicativeMaxRate: 6,
+        maxCumulativeYieldRate: 20,
+        calculationFrequency: 'ADMIN_MANUAL',
+        durationDays: 30,
+        minAmount: 50,
+        maxAmount: 5000,
+        isActive: true,
+      })
+      .expect(201);
+    expect(createdPlan.body.data.code).toBe(e2ePlanCode);
+
+    // Pause then unpause vault
+    await request(app.getHttpServer())
+      .patch(`/api/v1/admin/investment-plans/${e2ePlanCode}/status`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ isPaused: true })
+      .expect(200);
+
+    await request(app.getHttpServer())
+      .patch(`/api/v1/admin/investment-plans/${e2ePlanCode}/status`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ isPaused: false, isActive: true })
+      .expect(200);
+
+    // Reject malformed TxHash on one-step deposit
+    await request(app.getHttpServer())
+      .post('/api/v1/deposits')
+      .set('Authorization', `Bearer ${bobToken}`)
+      .send({
+        amount: 150,
+        planCode: 'WALLET_ONLY',
+        transactionHash: '0xbadhash',
+      })
+      .expect(400);
+
+    // Submit valid one-step WALLET_ONLY deposit
+    const oneStep = await request(app.getHttpServer())
+      .post('/api/v1/deposits')
+      .set('Authorization', `Bearer ${bobToken}`)
+      .send({
+        amount: 150,
+        planCode: 'WALLET_ONLY',
+        transactionHash: bobOneStepTxHash,
+        submittedTxTime: new Date().toISOString(),
+        notes: 'Single-step E2E deposit',
+      })
+      .expect(201);
+
+    bobDepositUid = oneStep.body.data.depositUid;
+    expect(oneStep.body.data.status).toBe('UNDER_REVIEW');
+    expect(oneStep.body.data.transactionHash).toBe(bobOneStepTxHash);
+
+    // Admin approves WALLET_ONLY deposit -> credits Available Principal without locking into vault
+    const approved = await request(app.getHttpServer())
+      .post(`/api/v1/admin/deposits/${bobDepositUid}/approve`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(201);
+    expect(approved.body.data.investment).toBeNull();
+
+    const walletRes = await request(app.getHttpServer())
+      .get('/api/v1/wallet')
+      .set('Authorization', `Bearer ${bobToken}`)
+      .expect(200);
+    expect(Number(walletRes.body.data.availableBalance)).toBe(150);
+    expect(Number(walletRes.body.data.availablePrincipal)).toBe(150);
+    expect(Number(walletRes.body.data.availableProfit)).toBe(0);
+    expect(Number(walletRes.body.data.investedBalance)).toBe(0);
+  }, 60_000);
+
+  it('11. Wallet Vault Capital Locking, Cumulative Yield Cap, Separated Profit Withdrawal & Idempotent Maturity Release (Scenarios A, B, C, D)', async () => {
+    // Lock 100 USDT into E2E vault plan (leaves 50 available principal)
+    const alloc = await request(app.getHttpServer())
+      .post('/api/v1/investments')
+      .set('Authorization', `Bearer ${bobToken}`)
+      .send({ planCode: e2ePlanCode, amount: 100 })
+      .expect(201);
+    bobVaultInvUid = alloc.body.data.investmentUid;
+    expect(alloc.body.data.status).toBe('ACTIVE');
+
+    // Cannot hard-delete a vault plan that has historical investments
+    await request(app.getHttpServer())
+      .delete(`/api/v1/admin/investment-plans/${e2ePlanCode}?hard=true`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(409);
+
+    // Admin credits 2% (+2.00 USDT) yield
+    await request(app.getHttpServer())
+      .post(`/api/v1/admin/investments/${bobVaultInvUid}/interest`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        calculationModel: 'PERCENTAGE',
+        rateOrAmount: 2,
+        periodKey: `E2E-YIELD-1-${runHex}`,
+        description: 'First manual admin 2% yield',
+      })
+      .expect(201);
+
+    // Attempting +19% pushes cumulative yield to 21% (> 20% cap) -> blocked
+    const capBlocked = await request(app.getHttpServer())
+      .post(`/api/v1/admin/investments/${bobVaultInvUid}/interest`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        calculationModel: 'PERCENTAGE',
+        rateOrAmount: 19,
+        periodKey: `E2E-YIELD-CAP-${runHex}`,
+      })
+      .expect(422);
+    expect(capBlocked.body.error.code).toBe('CUMULATIVE_YIELD_CAP_EXCEEDED');
+
+    // Verify separated profit vs principal balances
+    const midWallet = await request(app.getHttpServer())
+      .get('/api/v1/wallet')
+      .set('Authorization', `Bearer ${bobToken}`)
+      .expect(200);
+    expect(Number(midWallet.body.data.availableProfit)).toBe(2);
+    expect(Number(midWallet.body.data.availablePrincipal)).toBe(50);
+    expect(Number(midWallet.body.data.availableBalance)).toBe(52);
+    expect(Number(midWallet.body.data.lockedInvestmentCapital)).toBe(100);
+
+    // Attempting PROFIT withdrawal above availableProfit fails; withdrawal touching locked principal fails
+    await request(app.getHttpServer())
+      .post('/api/v1/withdrawals')
+      .set('Authorization', `Bearer ${bobToken}`)
+      .send({
+        amount: 25,
+        sourceBucket: 'PROFIT',
+        destinationAddress: '0x71C7656EC7ab88b098defB751B7401B5f6d8976F',
+      })
+      .expect(400);
+
+    await request(app.getHttpServer())
+      .post('/api/v1/withdrawals')
+      .set('Authorization', `Bearer ${bobToken}`)
+      .send({
+        amount: 80,
+        sourceBucket: 'AUTO',
+        destinationAddress: '0x71C7656EC7ab88b098defB751B7401B5f6d8976F',
+      })
+      .expect(400);
+
+    // Backdate maturityDate so vault reaches maturity, sweep to MATURED, then release twice idempotently
+    await prisma.investment.update({
+      where: { investmentUid: bobVaultInvUid },
+      data: { maturityDate: new Date(Date.now() - 3600_000) },
+    });
+
+    await request(app.getHttpServer())
+      .post('/api/v1/admin/investments/process-maturities')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(201);
+
+    const maturedInv = await prisma.investment.findUniqueOrThrow({
+      where: { investmentUid: bobVaultInvUid },
+    });
+    expect(maturedInv.status).toBe('MATURED');
+
+    const rel1 = await request(app.getHttpServer())
+      .post(`/api/v1/admin/investments/${bobVaultInvUid}/release-principal`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ reason: 'Maturity release E2E' })
+      .expect(201);
+    expect(rel1.body.data.alreadyReleased).toBe(false);
+    expect(rel1.body.data.investment.status).toBe('COMPLETED');
+
+    const rel2 = await request(app.getHttpServer())
+      .post(`/api/v1/admin/investments/${bobVaultInvUid}/release-principal`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(201);
+    expect(rel2.body.data.alreadyReleased).toBe(true);
+
+    const postReleaseWallet = await request(app.getHttpServer())
+      .get('/api/v1/wallet')
+      .set('Authorization', `Bearer ${bobToken}`)
+      .expect(200);
+    expect(Number(postReleaseWallet.body.data.lockedInvestmentCapital)).toBe(0);
+    expect(Number(postReleaseWallet.body.data.availableBalance)).toBe(152);
+    expect(Number(postReleaseWallet.body.data.availablePrincipal)).toBe(150);
+    expect(Number(postReleaseWallet.body.data.availableProfit)).toBe(2);
+
+    // Final solvency check after VAULT_ALLOCATION + INTEREST + PRINCIPAL_RELEASE
+    const recRes = await request(app.getHttpServer())
+      .get('/api/v1/admin/master/overview')
+      .set('Authorization', `Bearer ${masterToken}`)
+      .expect(200);
+    expect(recRes.body.data.reconciliation.isReconciled).toBe(true);
+    expect(recRes.body.data.reconciliation.discrepancy).toBe('0.00000000');
+  }, 60_000);
+
+  it('12. Server-side pagination, search filtering, branded PDF exports, RBAC isolation, and JSON base64 screenshot upload', async () => {
+    // Test paginated user endpoints (Bob created multiple deposits, investments & ledger rows above)
+    const ledgerPage1 = await request(app.getHttpServer())
+      .get('/api/v1/wallet/ledger?page=1&limit=2')
+      .set('Authorization', `Bearer ${bobToken}`)
+      .expect(200);
+    expect(ledgerPage1.body.data.items.length).toBeLessThanOrEqual(2);
+    expect(ledgerPage1.body.data.pagination.page).toBe(1);
+    expect(ledgerPage1.body.data.pagination.limit).toBe(2);
+    expect(ledgerPage1.body.data.pagination.totalRecords).toBeGreaterThanOrEqual(3);
+    expect(ledgerPage1.body.data.pagination.hasNextPage).toBe(true);
+
+    const ledgerPage2 = await request(app.getHttpServer())
+      .get('/api/v1/wallet/ledger?page=2&limit=2')
+      .set('Authorization', `Bearer ${bobToken}`)
+      .expect(200);
+    expect(ledgerPage2.body.data.pagination.page).toBe(2);
+    expect(ledgerPage2.body.data.pagination.hasPreviousPage).toBe(true);
+    const p1Ids = new Set(
+      ledgerPage1.body.data.items.map((x: { ledgerUid: string }) => x.ledgerUid),
+    );
+    for (const row of ledgerPage2.body.data.items) {
+      expect(p1Ids.has(row.ledgerUid)).toBe(false);
+    }
+
+    // Admin paginated endpoints
+    const adminDepPage = await request(app.getHttpServer())
+      .get('/api/v1/admin/deposits?page=1&limit=10')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(200);
+    expect(Array.isArray(adminDepPage.body.data.items)).toBe(true);
+    expect(adminDepPage.body.data.pagination.totalRecords).toBeGreaterThanOrEqual(2);
+
+    const adminInterestPage = await request(app.getHttpServer())
+      .get('/api/v1/admin/interest-records?page=1&limit=10')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(200);
+    expect(Array.isArray(adminInterestPage.body.data.items)).toBe(true);
+    expect(adminInterestPage.body.data.pagination.totalRecords).toBeGreaterThanOrEqual(1);
+
+    const adminAuditPage = await request(app.getHttpServer())
+      .get('/api/v1/admin/audit-logs?page=1&limit=10')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(200);
+    expect(Array.isArray(adminAuditPage.body.data.items)).toBe(true);
+    expect(adminAuditPage.body.data.pagination.totalRecords).toBeGreaterThanOrEqual(1);
+
+    // Branded PDF exports (user & admin)
+    const userPdf = await request(app.getHttpServer())
+      .get('/api/v1/wallet/ledger?page=1&limit=10&export=pdf&scope=page')
+      .set('Authorization', `Bearer ${bobToken}`)
+      .buffer(true)
+      .parse((res, cb) => {
+        const chunks: Buffer[] = [];
+        res.on('data', (c) => chunks.push(c));
+        res.on('end', () => cb(null, Buffer.concat(chunks)));
+      })
+      .expect(200);
+    expect(userPdf.headers['content-type']).toContain('application/pdf');
+    expect((userPdf.body as Buffer).subarray(0, 5).toString('ascii')).toBe('%PDF-');
+
+    const adminPdf = await request(app.getHttpServer())
+      .get('/api/v1/admin/deposits?page=1&limit=10&export=pdf&scope=all')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .buffer(true)
+      .parse((res, cb) => {
+        const chunks: Buffer[] = [];
+        res.on('data', (c) => chunks.push(c));
+        res.on('end', () => cb(null, Buffer.concat(chunks)));
+      })
+      .expect(200);
+    expect(adminPdf.headers['content-type']).toContain('application/pdf');
+    expect((adminPdf.body as Buffer).subarray(0, 5).toString('ascii')).toBe('%PDF-');
+
+    // RBAC check: regular investor cannot export admin PDF or unauthenticated download
+    await request(app.getHttpServer())
+      .get('/api/v1/admin/deposits?export=pdf&scope=all')
+      .set('Authorization', `Bearer ${bobToken}`)
+      .expect(403);
+    await request(app.getHttpServer())
+      .get('/api/v1/wallet/ledger?export=pdf&scope=page')
+      .expect(401);
+
+    // JSON base64 screenshot upload compatibility
+    const tinyPngBase64 = `data:image/png;base64,${VALID_1X1_PNG.toString('base64')}`;
+    const b64TxHash = `0x3333333333333333333333333333333333333333333333333333${runHex}`;
+    const b64Dep = await request(app.getHttpServer())
+      .post('/api/v1/deposits')
+      .set('Authorization', `Bearer ${bobToken}`)
+      .send({
+        amount: 100,
+        network: 'BNB_SMART_CHAIN',
+        planCode: 'WALLET_ONLY',
+        transactionHash: b64TxHash,
+        screenshotBase64: tinyPngBase64,
       });
-      expect(ledgerCount).toBe(1);
+    expect(b64Dep.status).toBe(201);
+    expect(b64Dep.body.data.status).toBe('UNDER_REVIEW');
+    expect(b64Dep.body.data.hasScreenshot).toBe(true);
+  }, 60_000);
 
-      const walletRes = await request(app.getHttpServer())
-        .get('/api/v1/wallet')
-        .set('Authorization', `Bearer ${aliceToken}`)
-        .expect(200);
-      expect(Number(walletRes.body.data.investedBalance)).toBe(250);
-      expect(Number(walletRes.body.data.totalBalance)).toBe(250);
-    },
-    60_000,
-  );
+  it('13. User Deletion Request (24h Window), Login Interception, Recovery Session Lockout, Account Restore & Admin View-Only Restrictions (Scenarios A, B, D, F)', async () => {
+    // Scenario A: Live financial summary + password/acknowledgment guards
+    const summary = await request(app.getHttpServer())
+      .get('/api/v1/account-deletion/summary')
+      .set('Authorization', `Bearer ${aliceToken}`)
+      .expect(200);
+    expect(summary.body.data.recoveryPeriodHours).toBe(24);
+    expect(Number(summary.body.data.lockedInvestmentCapital)).toBe(250);
 
-  it(
-    '7. Credits configurable interest into separate MySQL INTEREST ledger entries and prevents duplicate period credits',
-    async () => {
-      const credit1 = await request(app.getHttpServer())
-        .post(`/api/v1/admin/investments/${activeInvestmentUid}/interest`)
-        .set('Authorization', `Bearer ${adminToken}`)
-        .send({
-          calculationModel: 'PERCENTAGE',
-          rateOrAmount: 5,
-          periodKey: '2026-11-CYCLE-1',
-          description: 'Monthly 5% vault yield',
-        })
-        .expect(201);
+    await request(app.getHttpServer())
+      .post('/api/v1/account-deletion/request')
+      .set('Authorization', `Bearer ${aliceToken}`)
+      .send({ password: 'WrongPassword!', acknowledged: true })
+      .expect(401);
 
-      expect(Number(credit1.body.data.interestRecord.amount)).toBe(12.5);
-      expect(credit1.body.data.ledgerEntry.transactionType).toBe('INTEREST');
-      expect(Number(credit1.body.data.ledgerEntry.balanceBefore)).toBe(250);
-      expect(Number(credit1.body.data.ledgerEntry.balanceAfter)).toBe(262.5);
+    await request(app.getHttpServer())
+      .post('/api/v1/account-deletion/request')
+      .set('Authorization', `Bearer ${aliceToken}`)
+      .send({ password: 'NavrixUser2026!', acknowledged: false })
+      .expect(400);
 
-      const dupInterest = await request(app.getHttpServer())
-        .post(`/api/v1/admin/investments/${activeInvestmentUid}/interest`)
-        .set('Authorization', `Bearer ${adminToken}`)
-        .send({
-          calculationModel: 'PERCENTAGE',
-          rateOrAmount: 5,
-          periodKey: '2026-11-cycle-1',
-        })
-        .expect(409);
-      expect(dupInterest.body.error.code).toBe('DUPLICATE_INTEREST_PERIOD');
+    const delReq = await request(app.getHttpServer())
+      .post('/api/v1/account-deletion/request')
+      .set('Authorization', `Bearer ${aliceToken}`)
+      .send({ password: 'NavrixUser2026!', acknowledged: true })
+      .expect(201);
 
-      const credit2 = await request(app.getHttpServer())
-        .post(`/api/v1/admin/investments/${activeInvestmentUid}/interest`)
-        .set('Authorization', `Bearer ${adminToken}`)
-        .send({
-          calculationModel: 'FIXED_AMOUNT',
-          rateOrAmount: 40,
-          periodKey: '2026-11-BONUS',
-        })
-        .expect(201);
-      expect(Number(credit2.body.data.ledgerEntry.balanceAfter)).toBe(302.5);
-    },
-    60_000,
-  );
+    const requestUid = delReq.body.data.requestUid;
+    extraCleanupAuditIds.push(requestUid);
+    expect(requestUid).toMatch(/^DEL-\d{8}-\d{6}$/);
+    expect(delReq.body.data.status).toBe('PENDING_DELETION');
 
-  it(
-    '8. Full Withdrawal Lifecycle in live MySQL: blocks overdraft, locks balance on request, unlocks on rejection, and posts final WITHDRAWAL debit with outbound tx hash on completion',
-    async () => {
-      const destWallet = '0x71C7656EC7ab88b098defB751B7401B5f6d8976F';
+    // Scenario D: Admin views user deletion requests (including PDF) & CANNOT approve/cancel/restore/override
+    const adminDelList = await request(app.getHttpServer())
+      .get('/api/v1/admin/account-deletions?page=1&limit=10')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(200);
+    expect(
+      adminDelList.body.data.items.some((r: { requestUid: string }) => r.requestUid === requestUid),
+    ).toBe(true);
 
-      const overWithdraw = await request(app.getHttpServer())
-        .post('/api/v1/withdrawals')
-        .set('Authorization', `Bearer ${aliceToken}`)
-        .send({
-          amount: 100,
-          destinationAddress: destWallet,
-        })
-        .expect(400);
-      expect(overWithdraw.body.error.code).toBe('INSUFFICIENT_AVAILABLE_BALANCE');
+    const adminDelPdf = await request(app.getHttpServer())
+      .get('/api/v1/admin/account-deletions?export=pdf&scope=page')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .buffer(true)
+      .parse((res, cb) => {
+        const chunks: Buffer[] = [];
+        res.on('data', (c) => chunks.push(c));
+        res.on('end', () => cb(null, Buffer.concat(chunks)));
+      })
+      .expect(200);
+    expect((adminDelPdf.body as Buffer).subarray(0, 5).toString('ascii')).toBe('%PDF-');
 
-      // 1st withdrawal (25 USDT) -> locks 25 USDT (available: 27.50, locked: 25.00)
-      const w1Res = await request(app.getHttpServer())
-        .post('/api/v1/withdrawals')
-        .set('Authorization', `Bearer ${aliceToken}`)
-        .send({
-          amount: 25,
-          destinationAddress: destWallet,
-        })
-        .expect(201);
-      rejectedWithdrawalUid = w1Res.body.data.withdrawalUid;
-      expect(rejectedWithdrawalUid).toMatch(/^WDR-\d{8}-\d{6}$/);
+    await request(app.getHttpServer())
+      .post(`/api/v1/admin/account-deletions/${requestUid}/cancel`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(403);
 
-      const lockedCheck = await request(app.getHttpServer())
-        .get('/api/v1/wallet')
-        .set('Authorization', `Bearer ${aliceToken}`)
-        .expect(200);
-      expect(Number(lockedCheck.body.data.availableBalance)).toBe(27.5);
-      expect(Number(lockedCheck.body.data.lockedBalance)).toBe(25);
+    // Scenario F: Admin cannot directly terminate a user already in PENDING_DELETION
+    const aliceUser = await prisma.user.findUniqueOrThrow({ where: { email: aliceEmail } });
+    const blockTerm = await request(app.getHttpServer())
+      .post(`/api/v1/admin/users/${aliceUser.publicUid}/terminate`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        reasonCategory: 'TERMS_AND_CONDITIONS_VIOLATION',
+        reasonDescription: 'Attempt to bypass 24h recovery window',
+        confirmationText: 'DELETE USER',
+        adminPassword: 'StaffAdmin@123',
+      })
+      .expect(409);
+    expect(blockTerm.body.error.code).toBe('USER_ALREADY_PENDING_DELETION');
 
-      // Admin rejects WDR-1 -> atomically unlocks 25 USDT back to availableBalance (52.50)
-      await request(app.getHttpServer())
-        .post(`/api/v1/admin/withdrawals/${rejectedWithdrawalUid}/reject`)
-        .set('Authorization', `Bearer ${adminToken}`)
-        .send({ reason: 'Destination wallet verification requested by user.' })
-        .expect(201);
+    // Scenario B: Login during 24h issues restricted RECOVERY_ONLY token & blocks dashboard APIs
+    const loginPending = await request(app.getHttpServer())
+      .post('/api/v1/auth/login')
+      .send({ email: aliceEmail, password: 'NavrixUser2026!' })
+      .expect(200);
+    expect(loginPending.body.data.user.status).toBe('PENDING_DELETION');
+    expect(loginPending.body.data.accountDeletion.canRestore).toBe(true);
+    const recoveryToken = loginPending.body.data.accessToken;
 
-      const unlockedCheck = await request(app.getHttpServer())
-        .get('/api/v1/wallet')
-        .set('Authorization', `Bearer ${aliceToken}`)
-        .expect(200);
-      expect(Number(unlockedCheck.body.data.availableBalance)).toBe(52.5);
-      expect(Number(unlockedCheck.body.data.lockedBalance)).toBe(0);
+    await request(app.getHttpServer())
+      .get('/api/v1/wallet')
+      .set('Authorization', `Bearer ${recoveryToken}`)
+      .expect(403);
 
-      // 2nd withdrawal (30 USDT) -> Approve -> Complete with outbound BSC tx hash
-      const w2Res = await request(app.getHttpServer())
-        .post('/api/v1/withdrawals')
-        .set('Authorization', `Bearer ${aliceToken}`)
-        .send({
-          amount: 30,
-          destinationAddress: destWallet,
-        })
-        .expect(201);
-      completedWithdrawalUid = w2Res.body.data.withdrawalUid;
+    await request(app.getHttpServer())
+      .get('/api/v1/account-deletion/status')
+      .set('Authorization', `Bearer ${recoveryToken}`)
+      .expect(200);
 
-      await request(app.getHttpServer())
-        .post(`/api/v1/admin/withdrawals/${completedWithdrawalUid}/approve`)
-        .set('Authorization', `Bearer ${adminToken}`)
-        .expect(201);
+    // Restore account -> full session & financial data completely preserved
+    const restored = await request(app.getHttpServer())
+      .post('/api/v1/account-deletion/restore')
+      .set('Authorization', `Bearer ${recoveryToken}`)
+      .expect(200);
+    expect(restored.body.data.restored).toBe(true);
+    expect(restored.body.data.user.status).toBe('ACTIVE');
+    aliceToken = restored.body.data.accessToken;
 
-      const completeRes = await request(app.getHttpServer())
-        .post(`/api/v1/admin/withdrawals/${completedWithdrawalUid}/complete`)
-        .set('Authorization', `Bearer ${adminToken}`)
-        .send({ transactionHash: outboundWithdrawalTxHash })
-        .expect(201);
+    const walletPostRestore = await request(app.getHttpServer())
+      .get('/api/v1/wallet')
+      .set('Authorization', `Bearer ${aliceToken}`)
+      .expect(200);
+    expect(Number(walletPostRestore.body.data.investedBalance)).toBe(250);
+  }, 60_000);
 
-      expect(completeRes.body.data.withdrawal.status).toBe('COMPLETED');
-      expect(completeRes.body.data.ledgerEntry.transactionType).toBe(
-        'WITHDRAWAL',
-      );
-      expect(completeRes.body.data.ledgerEntry.direction).toBe('DEBIT');
-      expect(Number(completeRes.body.data.ledgerEntry.balanceBefore)).toBe(
-        302.5,
-      );
-      expect(Number(completeRes.body.data.ledgerEntry.balanceAfter)).toBe(
-        272.5,
-      );
+  it('14. Expired 24h Deadline (Closure & Awaiting Settlement Safeguard), Admin Direct Termination & Concurrency Race (Scenarios C, E, G)', async () => {
+    // Scenario C (Part 1 — Financial Obligations Safeguard): Bob has funded wallet -> expires into AWAITING_SETTLEMENT
+    const bobDel = await request(app.getHttpServer())
+      .post('/api/v1/account-deletion/request')
+      .set('Authorization', `Bearer ${bobToken}`)
+      .send({ confirmGoogleSession: true, acknowledged: true })
+      .expect(201);
+    const bobReqUid = bobDel.body.data.requestUid;
+    extraCleanupAuditIds.push(bobReqUid);
 
-      // Final Alice wallet check: available = 22.50, locked = 0.00, invested = 250.00, total = 272.50
-      const finalWallet = await request(app.getHttpServer())
-        .get('/api/v1/wallet')
-        .set('Authorization', `Bearer ${aliceToken}`)
-        .expect(200);
-      expect(Number(finalWallet.body.data.availableBalance)).toBe(22.5);
-      expect(Number(finalWallet.body.data.lockedBalance)).toBe(0);
-      expect(Number(finalWallet.body.data.investedBalance)).toBe(250);
-      expect(Number(finalWallet.body.data.totalBalance)).toBe(272.5);
-    },
-    60_000,
-  );
+    await prisma.accountDeletionRequest.update({
+      where: { requestUid: bobReqUid },
+      data: { recoveryDeadline: new Date(Date.now() - 60_000) },
+    });
 
-  it(
-    '9. Verifies Master Admin solvency reconciliation (0.00000000 discrepancy across all MySQL wallets & ledger entries), emergency circuit breakers, and immutable audit trail',
-    async () => {
-      const masterOverview = await request(app.getHttpServer())
-        .get('/api/v1/admin/master/overview')
-        .set('Authorization', `Bearer ${masterToken}`)
-        .expect(200);
+    await processExpiredDeletionRequests(prisma);
+    const bobUserAfter = await prisma.user.findUniqueOrThrow({ where: { email: bobEmail } });
+    expect(bobUserAfter.status).toBe('AWAITING_SETTLEMENT');
+    const bobWalletAfter = await prisma.wallet.findUniqueOrThrow({
+      where: { userId_asset: { userId: bobUserAfter.id, asset: 'USDT' } },
+    });
+    expect(Number(bobWalletAfter.availableBalance)).toBe(152);
 
-      const rec = masterOverview.body.data.reconciliation;
-      expect(rec.isReconciled).toBe(true);
-      expect(rec.discrepancy).toBe('0.00000000');
+    // Scenario C (Part 2 — Zero Balance Anonymization & Permanent Closure) + Scenario G Race Test
+    const charlieEmail = `e2e.charlie.${runHex}@navrix.local`;
+    const regCharlie = await request(app.getHttpServer())
+      .post('/api/v1/auth/register')
+      .send({
+        name: 'Charlie Disposable',
+        email: charlieEmail,
+        password: 'NavrixUser2026!',
+        acceptTerms: true,
+      })
+      .expect(201);
+    await request(app.getHttpServer())
+      .post('/api/v1/auth/verify-email')
+      .send({ token: regCharlie.body.data.verificationTokenPreview })
+      .expect(200);
+    const loginCharlie = await request(app.getHttpServer())
+      .post('/api/v1/auth/login')
+      .send({ email: charlieEmail, password: 'NavrixUser2026!' })
+      .expect(200);
+    const charlieToken = loginCharlie.body.data.accessToken;
+    const charlieDb = await prisma.user.findUniqueOrThrow({ where: { email: charlieEmail } });
+    extraCleanupUserIds.push(charlieDb.id);
+    extraCleanupAuditIds.push(charlieDb.publicUid);
 
-      await request(app.getHttpServer())
-        .post('/api/v1/admin/master/circuit-breaker')
-        .set('Authorization', `Bearer ${masterToken}`)
-        .send({ key: 'DEPOSITS_ENABLED', enabled: false })
-        .expect(201);
+    const charlieDel = await request(app.getHttpServer())
+      .post('/api/v1/account-deletion/request')
+      .set('Authorization', `Bearer ${charlieToken}`)
+      .send({ password: 'NavrixUser2026!', acknowledged: true })
+      .expect(201);
+    const charlieReqUid = charlieDel.body.data.requestUid;
+    extraCleanupAuditIds.push(charlieReqUid);
 
-      const pausedDep = await request(app.getHttpServer())
-        .post('/api/v1/deposits')
-        .set('Authorization', `Bearer ${aliceToken}`)
-        .send({ amount: 50 })
-        .expect(503);
-      expect(pausedDep.body.error.code).toBe('DEPOSITS_TEMPORARILY_PAUSED');
+    // Backdate deadline and race restore vs scheduler concurrently (Scenario G)
+    await prisma.accountDeletionRequest.update({
+      where: { requestUid: charlieReqUid },
+      data: { recoveryDeadline: new Date(Date.now() - 10_000) },
+    });
 
-      await request(app.getHttpServer())
-        .post('/api/v1/admin/master/circuit-breaker')
-        .set('Authorization', `Bearer ${masterToken}`)
-        .send({ key: 'DEPOSITS_ENABLED', enabled: true })
-        .expect(201);
+    await Promise.allSettled([
+      restorePendingDeletionAccount(prisma, { userId: charlieDb.id }),
+      processExpiredDeletionRequests(prisma),
+    ]);
 
-      const audits = await request(app.getHttpServer())
-        .get('/api/v1/admin/audit-logs?limit=100')
-        .set('Authorization', `Bearer ${masterToken}`)
-        .expect(200);
+    const charlieFinal = await prisma.user.findUniqueOrThrow({ where: { id: charlieDb.id } });
+    expect(charlieFinal.status).toBe('DELETED');
+    expect(charlieFinal.anonymizedAt).not.toBeNull();
+    expect(charlieFinal.email).not.toBe(charlieEmail);
 
-      const actions = audits.body.data.items.map(
-        (a: { action: string }) => a.action,
-      );
-      expect(actions).toContain('ADMIN_LOGIN');
-      expect(actions).toContain('DEPOSIT_VERIFIED');
-      expect(actions).toContain('DEPOSIT_APPROVED');
-      expect(actions).toContain('DEPOSIT_REJECTED');
-      expect(actions).toContain('INTEREST_CREATED');
-      expect(actions).toContain('WITHDRAWAL_REJECTED');
-      expect(actions).toContain('WITHDRAWAL_APPROVED');
-      expect(actions).toContain('WITHDRAWAL_COMPLETED');
-      expect(actions).toContain('EMERGENCY_PAUSE_TOGGLED');
-    },
-    60_000,
-  );
+    await request(app.getHttpServer())
+      .post('/api/v1/auth/login')
+      .send({ email: charlieFinal.email, password: 'NavrixUser2026!' })
+      .expect(403);
+
+    // Scenario E: Admin directly terminates active Alice account (balances preserved -> ADMIN_TERMINATED / AWAITING_SETTLEMENT)
+    const aliceUser = await prisma.user.findUniqueOrThrow({ where: { email: aliceEmail } });
+    extraCleanupAuditIds.push(aliceUser.publicUid);
+    const termRes = await request(app.getHttpServer())
+      .post(`/api/v1/admin/users/${aliceUser.publicUid}/terminate`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        reasonCategory: 'TERMS_AND_CONDITIONS_VIOLATION',
+        reasonDescription: 'Repeated unauthorized automated scraping detected in security review.',
+        confirmationText: 'DELETE USER',
+        adminPassword: 'StaffAdmin@123',
+      })
+      .expect(201);
+    extraCleanupAuditIds.push(termRes.body.data.terminationUid);
+    expect(termRes.body.data.resultingStatus).toBe('ADMIN_TERMINATED');
+    expect(termRes.body.data.settlementStatus).toBe('AWAITING_SETTLEMENT');
+
+    // Login blocked for ADMIN_TERMINATED account
+    await request(app.getHttpServer())
+      .post('/api/v1/auth/login')
+      .send({ email: aliceEmail, password: 'NavrixUser2026!' })
+      .expect(403);
+
+    // Termination history + PDF export
+    const termList = await request(app.getHttpServer())
+      .get('/api/v1/admin/terminations?page=1&limit=10')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(200);
+    expect(
+      termList.body.data.items.some(
+        (t: { terminationUid: string }) => t.terminationUid === termRes.body.data.terminationUid,
+      ),
+    ).toBe(true);
+
+    const termPdf = await request(app.getHttpServer())
+      .get('/api/v1/admin/terminations?export=pdf&scope=page')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .buffer(true)
+      .parse((res, cb) => {
+        const chunks: Buffer[] = [];
+        res.on('data', (c) => chunks.push(c));
+        res.on('end', () => cb(null, Buffer.concat(chunks)));
+      })
+      .expect(200);
+    expect((termPdf.body as Buffer).subarray(0, 5).toString('ascii')).toBe('%PDF-');
+  }, 60_000);
 });

@@ -47,6 +47,7 @@ export default function LoginPage() {
       completeAuthSession({
         accessToken: authData.accessToken,
         user: authData.user,
+        accountDeletion: authData.accountDeletion || null,
         router,
         toast,
         welcomeTitle: authData.isNewUser
@@ -145,6 +146,7 @@ export default function LoginPage() {
       completeAuthSession({
         accessToken: res.accessToken,
         user: res.user,
+        accountDeletion: res.accountDeletion || null,
         router,
         toast,
         welcomeTitle: 'Signed in successfully',
@@ -258,6 +260,7 @@ export default function LoginPage() {
       completeAuthSession({
         accessToken: res.accessToken,
         user: res.user,
+        accountDeletion: res.accountDeletion || null,
         router,
         toast,
         welcomeTitle:

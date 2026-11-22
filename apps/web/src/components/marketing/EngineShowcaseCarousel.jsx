@@ -207,7 +207,7 @@ export function EngineShowcaseCarousel({ initialEngineId = null }) {
 
               {/* Action Buttons */}
               <div className={styles.ctaRow}>
-                <Link href={`/ecosystem?engine=${activeEntity.id}`}>
+                <Link href="/about">
                   <Button variant="gold" size="md" className="w-full">
                     <span>Inspect Architecture</span>
                     <ArrowRight size={14} />

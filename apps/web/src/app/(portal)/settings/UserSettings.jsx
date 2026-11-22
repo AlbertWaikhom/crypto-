@@ -1,6 +1,7 @@
 'use client';
 
 import * as React from 'react';
+import { useRouter } from 'next/navigation';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
@@ -21,11 +22,13 @@ import {
   ShieldAlert,
   ShieldCheck,
   Sparkles,
+  Trash2,
   User,
   Wallet,
+  X,
 } from 'lucide-react';
 import { COMPLIANCE_DISCLOSURES } from '@navrix/config';
-import { Button, CopyButton, shortenHex, StatusBadge } from '@navrix/ui';
+import { Button, CopyButton, formatUsdt, shortenHex, StatusBadge } from '@navrix/ui';
 import { apiRequest, ClientApiError } from '../../../lib/api';
 import { useUiStore } from '../../../store/ui-store';
 import { startTutorialTour } from '../../../components/InteractiveTutorialTour';
@@ -70,9 +73,82 @@ const TABS = [
 ];
 
 export default function UserSettings({ initialTab = 'wallet' }) {
+  const router = useRouter();
   const queryClient = useQueryClient();
   const { user, accessToken, setSession } = useUiStore();
   const dropdownRef = React.useRef(null);
+
+  // Account Deletion Modal State
+  const [deleteModalOpen, setDeleteModalOpen] = React.useState(false);
+  const [delPassword, setDelPassword] = React.useState('');
+  const [delOtpCode, setDelOtpCode] = React.useState('');
+  const [delAcknowledged, setDelAcknowledged] = React.useState(false);
+  const [delOtpSending, setDelOtpSending] = React.useState(false);
+  const [delOtpSentMsg, setDelOtpSentMsg] = React.useState('');
+  const [delSubmitting, setDelSubmitting] = React.useState(false);
+  const [delError, setDelError] = React.useState(null);
+
+  const { data: delSummary, isFetching: delSummaryLoading } = useQuery({
+    queryKey: ['account-deletion-summary'],
+    queryFn: () => apiRequest('/account-deletion/summary'),
+    enabled: deleteModalOpen,
+  });
+
+  const handleOpenDeleteModal = () => {
+    setDelPassword('');
+    setDelOtpCode('');
+    setDelAcknowledged(false);
+    setDelOtpSentMsg('');
+    setDelError(null);
+    setDeleteModalOpen(true);
+  };
+
+  const handleSendDeleteOtp = async () => {
+    setDelError(null);
+    setDelOtpSending(true);
+    try {
+      const res = await apiRequest('/account-deletion/send-otp', { method: 'POST', body: '{}' });
+      setDelOtpSentMsg(
+        res?.otpPreview
+          ? `Verification code sent (Dev Preview: ${res.otpPreview}).`
+          : 'A 6-digit security verification code has been sent to your registered email.',
+      );
+    } catch (err) {
+      setDelError(err instanceof ClientApiError ? err.message : 'Unable to send OTP code.');
+    } finally {
+      setDelOtpSending(false);
+    }
+  };
+
+  const handleSubmitDeletionRequest = async (e) => {
+    e.preventDefault();
+    setDelError(null);
+    if (!delAcknowledged) {
+      setDelError('Please confirm the acknowledgment checkbox before submitting.');
+      return;
+    }
+    setDelSubmitting(true);
+    try {
+      const res = await apiRequest('/account-deletion/request', {
+        method: 'POST',
+        body: JSON.stringify({
+          password: delPassword || undefined,
+          otpCode: delOtpCode || undefined,
+          confirmGoogleSession: delSummary && !delSummary.hasPassword ? true : undefined,
+          acknowledged: delAcknowledged,
+        }),
+      });
+      setSession(res.accessToken, res.user);
+      setDeleteModalOpen(false);
+      router.replace('/account-deletion-pending');
+    } catch (err) {
+      setDelError(
+        err instanceof ClientApiError ? err.message : 'Unable to schedule account deletion.',
+      );
+    } finally {
+      setDelSubmitting(false);
+    }
+  };
 
   // Tab State
   const [activeTabId, setActiveTabId] = React.useState(() => {
@@ -1084,6 +1160,251 @@ export default function UserSettings({ initialTab = 'wallet' }) {
           )}
         </motion.div>
       </AnimatePresence>
+
+      {/* DANGER ZONE: USER-INITIATED ACCOUNT DELETION */}
+      <section className="mt-8 rounded-2xl border border-rose-500/35 bg-gradient-to-br from-rose-950/30 via-[#0c1322] to-[#070b14] p-5 sm:p-6 shadow-xl">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="space-y-1.5 max-w-2xl">
+            <div className="inline-flex items-center gap-1.5 rounded-full border border-rose-500/35 bg-rose-500/15 px-2.5 py-0.5 text-[11px] font-bold uppercase tracking-wider text-rose-300">
+              <AlertTriangle className="h-3.5 w-3.5" />
+              Danger Zone
+            </div>
+            <h2 className="text-base sm:text-lg font-extrabold text-white">Delete Your Account</h2>
+            <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
+              Permanently close your NAVRIX account and remove eligible personal information. You
+              will lose access to your investment dashboard, wallet history, vault plans,
+              transaction records, and associated platform services. Account deletion includes a{' '}
+              <strong className="text-amber-300">24-hour recovery period</strong>. You may restore
+              your account by logging in before the deletion deadline.
+            </p>
+          </div>
+
+          <button
+            type="button"
+            onClick={handleOpenDeleteModal}
+            className="inline-flex items-center justify-center gap-2 rounded-xl border border-rose-500/60 bg-rose-500/10 px-4 py-2.5 text-xs sm:text-sm font-bold text-rose-300 hover:bg-rose-500/20 hover:border-rose-400 transition shrink-0 cursor-pointer"
+          >
+            <AlertTriangle className="h-4 w-4 text-rose-400" />
+            <span>Request Account Deletion</span>
+          </button>
+        </div>
+      </section>
+
+      {/* ACCOUNT DELETION CONFIRMATION POPUP MODAL */}
+      {deleteModalOpen ? (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-3 sm:p-4"
+          onClick={() => !delSubmitting && setDeleteModalOpen(false)}
+        >
+          <div
+            className="w-full max-w-2xl max-h-[90vh] overflow-y-auto rounded-2xl border border-rose-500/45 bg-[#0c1322] p-5 sm:p-6 shadow-2xl text-slate-100 space-y-5"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3 border-b border-slate-800 pb-4">
+              <div className="flex items-start gap-3">
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-rose-500/40 bg-rose-500/15 text-rose-400">
+                  <Trash2 className="h-5 w-5" />
+                </div>
+                <div>
+                  <h3 className="text-base sm:text-lg font-extrabold text-white">
+                    Are You Sure You Want to Delete Your NAVRIX Account?
+                  </h3>
+                  <p className="text-xs text-slate-400 mt-0.5">
+                    24-Hour Recoverable Closure &amp; Mandatory Identity Verification
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={delSubmitting}
+                onClick={() => setDeleteModalOpen(false)}
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-800 hover:text-white"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="space-y-2 text-xs text-slate-300 leading-relaxed">
+              <p className="font-semibold text-white">
+                You are requesting permanent deletion of your NAVRIX account. After submitting this
+                request, your account will enter a 24-hour recovery period. During this period:
+              </p>
+              <ul className="list-disc pl-5 space-y-1 text-slate-300">
+                <li>Your account will be scheduled for permanent closure.</li>
+                <li>Your normal dashboard access will be temporarily disabled.</li>
+                <li>You can restore your account by logging in before the deadline.</li>
+                <li>Once the deadline passes, the restoration option will expire.</li>
+                <li>
+                  Eligible personal information will be deleted or anonymized when account closure
+                  is completed.
+                </li>
+              </ul>
+            </div>
+
+            {/* Financial Warning */}
+            <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-4 text-xs text-amber-100 space-y-1.5">
+              <div className="font-bold text-amber-300 flex items-center gap-1.5">
+                <AlertTriangle className="h-4 w-4 shrink-0" />
+                <span>Important: Your Wallet &amp; Investment Information</span>
+              </div>
+              <p className="leading-relaxed opacity-90">
+                Closing your NAVRIX account will end access to your wallet, investment positions,
+                credited yields, transaction history, and other account-related information. Any
+                available USDT balance, locked investment principal, pending withdrawal, or
+                unresolved financial transaction must be settled before permanent closure. Account
+                deletion must not silently erase, confiscate, or forfeit financial assets. Immutable
+                ledger records and legally required financial history must remain preserved.
+              </p>
+            </div>
+
+            {/* Live Account Summary */}
+            <div className="rounded-xl border border-slate-800 bg-slate-950/65 overflow-hidden">
+              <div className="px-4 py-2.5 border-b border-slate-800 text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                Live Account Financial Summary
+              </div>
+              {delSummaryLoading || !delSummary ? (
+                <div className="p-4 text-center text-xs text-slate-400">
+                  Loading live wallet &amp; vault figures...
+                </div>
+              ) : (
+                <table className="w-full text-xs">
+                  <tbody>
+                    <tr className="border-b border-slate-800/60">
+                      <td className="px-4 py-2.5 text-slate-400">Available Wallet Balance</td>
+                      <td className="px-4 py-2.5 text-right font-mono font-bold text-white">
+                        {formatUsdt(delSummary.availableWalletBalance)} USDT
+                      </td>
+                    </tr>
+                    <tr className="border-b border-slate-800/60">
+                      <td className="px-4 py-2.5 text-slate-400">Locked Investment Capital</td>
+                      <td className="px-4 py-2.5 text-right font-mono font-bold text-amber-300">
+                        {formatUsdt(delSummary.lockedInvestmentCapital)} USDT
+                      </td>
+                    </tr>
+                    <tr className="border-b border-slate-800/60">
+                      <td className="px-4 py-2.5 text-slate-400">Available Yield</td>
+                      <td className="px-4 py-2.5 text-right font-mono font-bold text-emerald-400">
+                        {formatUsdt(delSummary.availableProfit)} USDT
+                      </td>
+                    </tr>
+                    <tr className="border-b border-slate-800/60">
+                      <td className="px-4 py-2.5 text-slate-400">Pending Withdrawals</td>
+                      <td className="px-4 py-2.5 text-right font-mono font-bold text-slate-200">
+                        {formatUsdt(delSummary.pendingWithdrawals)} USDT
+                      </td>
+                    </tr>
+                    <tr className="border-b border-slate-800/60">
+                      <td className="px-4 py-2.5 text-slate-400">Active Investments</td>
+                      <td className="px-4 py-2.5 text-right font-mono font-bold text-white">
+                        {delSummary.activeInvestmentCount}
+                      </td>
+                    </tr>
+                    <tr>
+                      <td className="px-4 py-2.5 text-slate-400">Recovery Period</td>
+                      <td className="px-4 py-2.5 text-right font-mono font-bold text-amber-400">
+                        {delSummary.recoveryPeriodHours || 24} Hours
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+              )}
+            </div>
+
+            {delError ? (
+              <div className="rounded-xl border border-rose-500/40 bg-rose-500/15 p-3 text-xs text-rose-200 flex items-start gap-2">
+                <AlertCircle className="h-4 w-4 text-rose-400 shrink-0 mt-0.5" />
+                <span>{delError}</span>
+              </div>
+            ) : null}
+
+            <form onSubmit={handleSubmitDeletionRequest} className="space-y-4">
+              {delSummary?.hasPassword !== false ? (
+                <div>
+                  <label className={styles.label}>Confirm Account Password *</label>
+                  <input
+                    type="password"
+                    required
+                    value={delPassword}
+                    onChange={(e) => setDelPassword(e.target.value)}
+                    placeholder="Enter your current NAVRIX password"
+                    className={styles.input}
+                  />
+                </div>
+              ) : (
+                <div className="rounded-xl border border-slate-700/70 bg-slate-900/60 p-3 text-xs text-slate-300">
+                  Signed in via Google OAuth session ({me?.email}). Email OTP verification below is
+                  optional or available for extra assurance.
+                </div>
+              )}
+
+              {delSummary?.twoFactorEnabled || delSummary?.hasPassword === false ? (
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className={styles.label}>
+                      {delSummary?.twoFactorEnabled
+                        ? 'Two-Factor Verification Code (6-Digit OTP) *'
+                        : 'Optional Email Verification Code'}
+                    </label>
+                    <button
+                      type="button"
+                      disabled={delOtpSending}
+                      onClick={handleSendDeleteOtp}
+                      className="text-xs font-bold text-amber-400 hover:text-amber-300 underline"
+                    >
+                      {delOtpSending ? 'Sending...' : 'Send 6-Digit Code'}
+                    </button>
+                  </div>
+                  <input
+                    type="text"
+                    maxLength={6}
+                    required={Boolean(delSummary?.twoFactorEnabled)}
+                    value={delOtpCode}
+                    onChange={(e) => setDelOtpCode(e.target.value.replace(/\D/g, ''))}
+                    placeholder="Enter 6-digit security code"
+                    className={`${styles.input} font-mono tracking-widest`}
+                  />
+                  {delOtpSentMsg ? (
+                    <div className="text-[11px] text-emerald-400">{delOtpSentMsg}</div>
+                  ) : null}
+                </div>
+              ) : null}
+
+              <label className="flex items-start gap-2.5 text-xs text-slate-300 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={delAcknowledged}
+                  onChange={(e) => setDelAcknowledged(e.target.checked)}
+                  className="mt-0.5 h-4 w-4 accent-rose-500 rounded shrink-0"
+                />
+                <span className="leading-relaxed">
+                  I understand that my NAVRIX account will be scheduled for deletion, that I have 24
+                  hours to restore it, and that account closure will permanently remove my access to
+                  eligible account information and services.
+                </span>
+              </label>
+
+              <div className="flex flex-col-reverse sm:flex-row justify-end gap-2.5 pt-2 border-t border-slate-800">
+                <Button
+                  type="button"
+                  variant="secondary"
+                  disabled={delSubmitting}
+                  onClick={() => setDeleteModalOpen(false)}
+                >
+                  Cancel
+                </Button>
+                <Button
+                  type="submit"
+                  variant="danger"
+                  isLoading={delSubmitting}
+                  disabled={!delAcknowledged || delSubmitting}
+                >
+                  Submit Deletion Request
+                </Button>
+              </div>
+            </form>
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 }

@@ -7,6 +7,12 @@ import { UserRole } from '@navrix/types';
 import { Button, EmptyState, StatusBadge } from '@navrix/ui';
 import { useAdminStore } from '../../../store/admin-store';
 import { adminApi, AdminApiError } from '../../../lib/api';
+import {
+  buildQueryString,
+  PaginationBar,
+  TableToolbar,
+  useDebouncedValue,
+} from '../../../../components/TableControls';
 import styles from './admin-users.module.css';
 
 interface AdminStaffRow {
@@ -29,15 +35,48 @@ export default function AdminStaffGovernancePage() {
     'USER' | 'ADMIN' | 'SUPER_ADMIN' | 'MASTER_ADMIN'
   >('ADMIN');
 
+  const [page, setPage] = React.useState(1);
+  const [limit, setLimit] = React.useState(10);
+  const [search, setSearch] = React.useState('');
+  const [sort, setSort] = React.useState('createdAt:desc');
+  const debouncedSearch = useDebouncedValue(search, 300);
+
   const [feedback, setFeedback] = React.useState<{
     type: 'ok' | 'err';
     message: string;
   } | null>(null);
 
-  const { data: admins = [] } = useQuery({
-    queryKey: ['admin-staff-users'],
-    queryFn: () => adminApi<AdminStaffRow[]>('/admin/admin-users'),
+  const [sortBy, sortOrder] = sort.split(':');
+  const queryParams = React.useMemo(
+    () => ({
+      paginated: 1,
+      page,
+      limit,
+      q: debouncedSearch || undefined,
+      sortBy,
+      sortOrder,
+    }),
+    [page, limit, debouncedSearch, sortBy, sortOrder],
+  );
+
+  const { data, isFetching } = useQuery({
+    queryKey: ['admin-staff-users', queryParams],
+    queryFn: () =>
+      adminApi<
+        | AdminStaffRow[]
+        | {
+            items: AdminStaffRow[];
+            pagination?: { page: number; limit: number; totalRecords: number; totalPages: number };
+          }
+      >(`/admin/admin-users${buildQueryString(queryParams)}`),
+    placeholderData: (prev) => prev,
   });
+
+  const admins = Array.isArray(data) ? data : data?.items || [];
+  const pagination =
+    !Array.isArray(data) && data?.pagination
+      ? data.pagination
+      : { page, limit, totalRecords: admins.length, totalPages: 1 };
 
   const roleMutation = useMutation({
     mutationFn: (payload: {
@@ -144,72 +183,120 @@ export default function AdminStaffGovernancePage() {
       ) : null}
 
       <section className={styles.panel}>
+        <TableToolbar
+          searchValue={search}
+          onSearchChange={(val) => {
+            setSearch(val);
+            setPage(1);
+          }}
+          searchPlaceholder="Search Staff UID, Name, or Email..."
+          sortValue={sort}
+          onSortChange={(val) => {
+            setSort(val);
+            setPage(1);
+          }}
+          sortOptions={[
+            { value: 'createdAt:desc', label: 'Newest Joined' },
+            { value: 'name:asc', label: 'Name (A–Z)' },
+            { value: 'role:desc', label: 'Role' },
+          ]}
+          pdfConfig={{
+            endpoint: '/admin/admin-users',
+            queryParams,
+            mode: 'admin',
+            filenameBase: 'navrix-admin-staff',
+          }}
+          onReset={() => {
+            setSearch('');
+            setSort('createdAt:desc');
+            setPage(1);
+          }}
+        />
+
         {admins.length === 0 ? (
           <EmptyState
             title="No Staff Accounts Found"
             description="Administrative accounts will appear here."
           />
         ) : (
-          <table className="w-full min-w-[660px] text-left text-sm">
-            <thead>
-              <tr className="border-b border-slate-700/60 text-xs uppercase opacity-65">
-                <th className="py-3 pr-4">Staff UID</th>
-                <th className="py-3 pr-4">Name &amp; Email</th>
-                <th className="py-3 pr-4">Current Role</th>
-                <th className="py-3 pr-4">Status</th>
-                <th className="py-3 pr-4">Last Login</th>
-                <th className="py-3 text-right">Change Role</th>
-              </tr>
-            </thead>
-            <tbody>
-              {admins.map((a) => (
-                <tr key={a.publicUid} className="border-b border-slate-800/50 last:border-none">
-                  <td className="py-3.5 pr-4 font-mono text-xs font-bold text-amber-400">
-                    {a.publicUid}
-                  </td>
-                  <td className="py-3.5 pr-4 text-xs">
-                    <div className="font-semibold">{a.name}</div>
-                    <div className="opacity-70">{a.email}</div>
-                  </td>
-                  <td className="py-3.5 pr-4">
-                    <span className="rounded bg-amber-500/15 px-2 py-0.5 font-mono text-xs font-bold text-amber-300">
-                      {a.role}
-                    </span>
-                  </td>
-                  <td className="py-3.5 pr-4">
-                    <StatusBadge status={a.status} />
-                  </td>
-                  <td className="py-3.5 pr-4 text-xs opacity-70">
-                    {a.lastLoginAt ? new Date(a.lastLoginAt).toLocaleString() : 'Never'}
-                  </td>
-                  <td className="py-3.5 text-right">
-                    {isStrictMaster && a.publicUid !== currentUser?.uid ? (
-                      <select
-                        value={a.role}
-                        onChange={(e) =>
-                          roleMutation.mutate({
-                            uid: a.publicUid,
-                            role: e.target.value as
-                              'USER' | 'ADMIN' | 'SUPER_ADMIN' | 'MASTER_ADMIN',
-                          })
-                        }
-                        className={styles.roleSelect}
-                      >
-                        <option value="ADMIN">ADMIN</option>
-                        <option value="SUPER_ADMIN">SUPER_ADMIN</option>
-                        <option value="MASTER_ADMIN">MASTER_ADMIN</option>
-                        <option value="USER">Demote to USER</option>
-                      </select>
-                    ) : (
-                      <span className="text-xs opacity-50">
-                        {a.publicUid === currentUser?.uid ? 'Current Session' : 'Master Only'}
-                      </span>
-                    )}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+          <>
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[660px] text-left text-sm">
+                <thead>
+                  <tr className="border-b border-slate-700/60 text-xs uppercase opacity-65">
+                    <th className="py-3 pr-4">Staff UID</th>
+                    <th className="py-3 pr-4">Name &amp; Email</th>
+                    <th className="py-3 pr-4">Current Role</th>
+                    <th className="py-3 pr-4">Status</th>
+                    <th className="py-3 pr-4">Last Login</th>
+                    <th className="py-3 text-right">Change Role</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {admins.map((a) => (
+                    <tr key={a.publicUid} className="border-b border-slate-800/50 last:border-none">
+                      <td className="py-3.5 pr-4 font-mono text-xs font-bold text-amber-400">
+                        {a.publicUid}
+                      </td>
+                      <td className="py-3.5 pr-4 text-xs">
+                        <div className="font-semibold">{a.name}</div>
+                        <div className="opacity-70">{a.email}</div>
+                      </td>
+                      <td className="py-3.5 pr-4">
+                        <span className="rounded bg-amber-500/15 px-2 py-0.5 font-mono text-xs font-bold text-amber-300">
+                          {a.role}
+                        </span>
+                      </td>
+                      <td className="py-3.5 pr-4">
+                        <StatusBadge status={a.status} />
+                      </td>
+                      <td className="py-3.5 pr-4 text-xs opacity-70">
+                        {a.lastLoginAt ? new Date(a.lastLoginAt).toLocaleString() : 'Never'}
+                      </td>
+                      <td className="py-3.5 text-right">
+                        {isStrictMaster && a.publicUid !== currentUser?.uid ? (
+                          <select
+                            value={a.role}
+                            onChange={(e) =>
+                              roleMutation.mutate({
+                                uid: a.publicUid,
+                                role: e.target.value as
+                                  'USER' | 'ADMIN' | 'SUPER_ADMIN' | 'MASTER_ADMIN',
+                              })
+                            }
+                            className={styles.roleSelect}
+                          >
+                            <option value="ADMIN">ADMIN</option>
+                            <option value="SUPER_ADMIN">SUPER_ADMIN</option>
+                            <option value="MASTER_ADMIN">MASTER_ADMIN</option>
+                            <option value="USER">Demote to USER</option>
+                          </select>
+                        ) : (
+                          <span className="text-xs opacity-50">
+                            {a.publicUid === currentUser?.uid ? 'Current Session' : 'Master Only'}
+                          </span>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+
+            <PaginationBar
+              page={pagination.page}
+              totalPages={pagination.totalPages}
+              totalRecords={pagination.totalRecords}
+              limit={limit}
+              onPageChange={setPage}
+              onLimitChange={(nextLim) => {
+                setLimit(nextLim);
+                setPage(1);
+              }}
+              loading={isFetching}
+              itemLabel="operators"
+            />
+          </>
         )}
       </section>
     </div>

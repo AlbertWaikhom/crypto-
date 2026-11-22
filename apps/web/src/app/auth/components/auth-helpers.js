@@ -5,12 +5,30 @@ import { useAdminStore } from '../../../admin/store/admin-store';
 export function completeAuthSession({
   accessToken,
   user,
+  accountDeletion = null,
   router,
   toast,
   welcomeTitle = 'Signed in successfully',
   welcomeMessage = null,
 }) {
   useUiStore.getState().setSession(accessToken, user);
+
+  const isPendingDeletion =
+    user?.status === 'PENDING_DELETION' ||
+    user?.status === 'AWAITING_SETTLEMENT' ||
+    accountDeletion?.accountStatus === 'PENDING_DELETION' ||
+    accountDeletion?.accountStatus === 'AWAITING_SETTLEMENT';
+
+  if (isPendingDeletion) {
+    if (toast) {
+      toast.warning(
+        'Account Scheduled for Deletion',
+        'Normal dashboard access is restricted. Restore your account before the 24-hour deadline.',
+      );
+    }
+    router.replace('/account-deletion-pending');
+    return;
+  }
 
   if (isAdminRole(user.role)) {
     useAdminStore.getState().setAdminSession(accessToken, user);

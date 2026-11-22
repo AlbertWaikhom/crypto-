@@ -306,7 +306,7 @@ export default function AdminDashboardPage() {
             </div>
           ) : (
             <div className={styles.barCanvas}>
-              <ResponsiveContainer width="100%" height="100%">
+              <ResponsiveContainer width="100%" height={195}>
                 <BarChart data={volumeBars} margin={{ top: 6, right: 6, left: -16, bottom: 0 }}>
                   <CartesianGrid
                     strokeDasharray="3 3"

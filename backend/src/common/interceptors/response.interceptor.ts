@@ -1,9 +1,4 @@
-import {
-  CallHandler,
-  ExecutionContext,
-  Injectable,
-  NestInterceptor,
-} from '@nestjs/common';
+import { CallHandler, ExecutionContext, Injectable, NestInterceptor } from '@nestjs/common';
 import { Observable } from 'rxjs';
 import { map } from 'rxjs/operators';
 import { Request } from 'express';
@@ -60,9 +55,17 @@ export class ResponseEnvelopeInterceptor implements NestInterceptor {
         ) {
           return serializeSafe(payload);
         }
+        const serialized = serializeSafe(payload);
+        const topPagination =
+          serialized &&
+          typeof serialized === 'object' &&
+          'pagination' in (serialized as Record<string, unknown>)
+            ? (serialized as Record<string, unknown>).pagination
+            : undefined;
         return {
           success: true,
-          data: serializeSafe(payload),
+          data: serialized,
+          ...(topPagination ? { pagination: topPagination } : {}),
           meta: {
             requestId: rawId ? String(rawId) : undefined,
           },

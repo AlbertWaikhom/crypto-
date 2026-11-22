@@ -5,23 +5,79 @@ import Link from 'next/link';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
   ArrowRight,
+  Award,
+  Check,
   CheckCircle2,
-  ChevronLeft,
-  ChevronRight,
+  Coins,
+  Cpu,
+  Globe,
   Layers,
+  Lock,
   ShieldCheck,
-  Sparkles,
+  TrendingUp,
+  Users,
   XCircle,
+  Zap,
 } from 'lucide-react';
 import { BRAND_CONFIG } from '@navrix/config';
-import { Button, CountUp, GradientText, ShinyText, SpotlightCard } from '@navrix/ui';
 import { SiteFooter } from '../../components/SiteFooter';
 import { SiteHeader } from '../../components/SiteHeader';
-import {
-  DoubleEntrySolvencyGraphic,
-  EcosystemTopologyGraphic,
-} from '../../components/marketing/ArchitectureGraphics';
 import styles from './about.module.css';
+
+/* ============================================================================
+ * VERIFIED INSTITUTIONAL DATA (Strict Adherence to NAVRIX Content)
+ * ============================================================================ */
+
+const HERO_STATS = [
+  { value: '25,000+', label: 'Global Users', icon: Users },
+  { value: '8 Entities', label: 'Autonomous Models', icon: Layers },
+  { value: '60+', label: 'Jurisdictions', icon: Globe },
+  { value: '100%', label: 'Ledger Solvency', icon: ShieldCheck },
+];
+
+const ECOSYSTEM_ENTITIES = [
+  {
+    name: 'Systematic Algo',
+    entities: 'Botxp · Tradex0.3',
+    icon: Cpu,
+  },
+  {
+    name: 'Autonomous Hedge',
+    entities: 'ARB24x5 Neutral',
+    icon: TrendingUp,
+  },
+  {
+    name: 'Hybrid & Prop',
+    entities: 'Novex · Funded Master',
+    icon: Layers,
+  },
+  {
+    name: 'Signals & Academy',
+    entities: 'Blaze · Stockarth · Finup',
+    icon: Award,
+  },
+];
+
+const LEDGER_STREAM_ROWS = [
+  {
+    type: 'CREDIT',
+    ref: 'DEP-20261107 · BEP-20 Verified',
+    amount: '+10,000.00000000',
+    positive: true,
+  },
+  {
+    type: 'ALLOC',
+    ref: 'INV-ARB24X5 · Vault Lock',
+    amount: '-5,000.00000000',
+    positive: false,
+  },
+  {
+    type: 'YIELD',
+    ref: 'YLD-00492 · Cycle Settlement',
+    amount: '+412.50000000',
+    positive: true,
+  },
+];
 
 const SERPO_PILLARS = [
   {
@@ -34,6 +90,7 @@ const SERPO_PILLARS = [
       'Independent signal generation & parameter governance',
       'No shared strategy black-box across separate entities',
       'Designed to withstand macroeconomic regime rotations',
+      'Enforced across all platform treasury & settlement operations',
     ],
   },
   {
@@ -161,93 +218,227 @@ export default function AboutPage() {
   const [phaseIdx, setPhaseIdx] = React.useState(3);
 
   const activeSerpo = SERPO_PILLARS[activeSerpoIdx] || SERPO_PILLARS[0];
-  const activePhase = EVOLUTION_PHASES[phaseIdx] || EVOLUTION_PHASES[0];
+  const activePhase = EVOLUTION_PHASES[phaseIdx] || EVOLUTION_PHASES[3];
 
   return (
     <div className={styles.pageRoot}>
+      {/* SECTION 1 — Solid Dark-Navy Institutional Navbar (No Transparent Mode) */}
       <SiteHeader mode="sticky" />
 
       <main className={styles.mainContent}>
-        {/* 1. EXECUTIVE HERO WITH TOPOLOGY & SOLVENCY GRAPHICS */}
+        {/* =================================================================
+            SECTION 2 — INSTITUTIONAL HERO + STATISTICS STRIP
+           ================================================================= */}
         <section className={styles.heroSection}>
-          <div className={styles.container}>
-            <div className={styles.heroGrid}>
-              <motion.div
-                className={styles.heroCopy}
-                initial={{ opacity: 0, y: 16 }}
-                animate={{ opacity: 1, y: 0 }}
-                transition={{ duration: 0.55 }}
-              >
-                <span className={styles.eyebrowPill}>
-                  <Sparkles size={13} />
-                  <ShinyText text="INSTITUTIONAL ARCHITECTURE & GOVERNANCE" />
-                </span>
+          <div className={styles.heroMedia} aria-hidden="true">
+            <picture>
+              <source
+                media="(max-width: 640px)"
+                srcSet="/images/about-hero-mobile.webp"
+                type="image/webp"
+              />
+              <source srcSet="/images/about-hero.webp" type="image/webp" />
+              <img
+                src="/images/about-hero.jpg"
+                alt=""
+                className={styles.heroImg}
+                width="1920"
+                height="1080"
+                fetchPriority="high"
+                decoding="async"
+              />
+            </picture>
+            <div className={styles.heroScrim} />
+          </div>
 
-                <h1 className={styles.pageTitle}>
-                  The Sovereign Gateway Behind{' '}
-                  <GradientText variant="sovereign">
-                    Eight Specialized Financial Ecosystems.
-                  </GradientText>
-                </h1>
+          <div className={styles.shell}>
+            <motion.div
+              className={styles.heroContent}
+              initial={{ opacity: 0, y: 16 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.55 }}
+            >
+              <span className={styles.eyebrowDark}>
+                INSTITUTIONAL ARCHITECTURE &amp; GOVERNANCE
+              </span>
 
-                <p className={styles.pageSubtitle}>
-                  We believe the future of digital wealth is not a single strategy—it is an
-                  ecosystem of decoupled systems. {BRAND_CONFIG.name} engineers the non-custodial
-                  routing, double-entry ledger accounting, and governance standards that connect
-                  25,000+ global participants with specialized financial entities.
-                </p>
+              <h1 className={styles.heroTitle}>
+                The Sovereign Gateway Behind Eight Specialized Financial{' '}
+                <span className={styles.goldText}>Ecosystems.</span>
+              </h1>
 
-                <div className={styles.kpiStrip}>
-                  <div className={styles.kpiTile}>
-                    <div className={styles.kpiVal}>
-                      <CountUp value={25000} decimals={0} />+
+              <p className={styles.heroDesc}>
+                We believe the future of digital wealth is not a single strategy—it is an ecosystem
+                of decoupled systems. {BRAND_CONFIG.name} engineers the non-custodial routing,
+                double-entry ledger accounting, and governance standards that connect 25,000+ global
+                participants with specialized financial entities.
+              </p>
+            </motion.div>
+          </div>
+        </section>
+
+        {/* Horizontal 4-Card Statistics Strip */}
+        <div className={styles.statsStripWrap}>
+          <div className={styles.shell}>
+            <div className={styles.statsGrid}>
+              {HERO_STATS.map((stat) => {
+                const Icon = stat.icon;
+                return (
+                  <div key={stat.label} className={styles.statCard}>
+                    <div className={styles.statIconTile} aria-hidden="true">
+                      <Icon size={20} />
                     </div>
-                    <div className={styles.kpiLbl}>Global Users</div>
-                  </div>
-                  <div className={styles.kpiTile}>
-                    <div className={styles.kpiVal}>8 Entities</div>
-                    <div className={styles.kpiLbl}>Autonomous Models</div>
-                  </div>
-                  <div className={styles.kpiTile}>
-                    <div className={styles.kpiVal}>60+</div>
-                    <div className={styles.kpiLbl}>Jurisdictions</div>
-                  </div>
-                  <div className={styles.kpiTile}>
-                    <div className={styles.kpiVal} style={{ color: '#10b981' }}>
-                      100%
+                    <div>
+                      <div className={styles.statValue}>{stat.value}</div>
+                      <div className={styles.statLabel}>{stat.label}</div>
                     </div>
-                    <div className={styles.kpiLbl}>Ledger Solvency</div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+
+        {/* =================================================================
+            SECTION 3 — SOVEREIGN GATEWAY ARCHITECTURE (3-COLUMN)
+           ================================================================= */}
+        <section className={styles.archSection} aria-label="Sovereign Gateway Architecture">
+          <div className={styles.shell}>
+            <div className={styles.archGrid}>
+              {/* Left — 3D Layered Gateway Visualization */}
+              <div className={styles.gatewayVisualCard}>
+                <div className={styles.gatewayPillsCol}>
+                  <div className={styles.gatewayNodePill}>
+                    <span className={styles.gatewayNodeIcon} aria-hidden="true">
+                      <ShieldCheck size={15} />
+                    </span>
+                    <div>
+                      <div className={styles.gatewayNodeTitle}>Ring-Fenced Gateway Topology</div>
+                      <div className={styles.gatewayNodeSub}>Isolated entity boundaries</div>
+                    </div>
+                  </div>
+
+                  <div className={styles.gatewayNodePill}>
+                    <span className={styles.gatewayNodeIcon} aria-hidden="true">
+                      <Lock size={15} />
+                    </span>
+                    <div>
+                      <div className={styles.gatewayNodeTitle}>Zero Cross-Entity Commingling</div>
+                      <div className={styles.gatewayNodeSub}>Segregated liability sleeves</div>
+                    </div>
+                  </div>
+
+                  <div className={styles.gatewayNodePill}>
+                    <span className={styles.gatewayNodeIcon} aria-hidden="true">
+                      <Zap size={15} />
+                    </span>
+                    <div>
+                      <div className={styles.gatewayNodeTitle}>BEP-20 USDT</div>
+                      <div className={styles.gatewayNodeSub}>USR-xxxx Sovereign ID</div>
+                    </div>
                   </div>
                 </div>
-              </motion.div>
 
-              <motion.div
-                className={styles.heroGraphicsStack}
-                initial={{ opacity: 0, scale: 0.98 }}
-                animate={{ opacity: 1, scale: 1 }}
-                transition={{ duration: 0.6, delay: 0.08 }}
-              >
-                <EcosystemTopologyGraphic />
-                <DoubleEntrySolvencyGraphic />
-              </motion.div>
+                <div className={styles.gatewayStackCol}>
+                  <div className={styles.gatewayLogoOrb} aria-hidden="true">
+                    <img
+                      src="/brand/logo-mark.png"
+                      alt=""
+                      width="28"
+                      height="28"
+                      loading="lazy"
+                      decoding="async"
+                    />
+                  </div>
+                  <div className={styles.gatewayCylinderTier}>SOVEREIGN GATEWAY</div>
+                  <div className={styles.gatewayCylinderCore}>NAVRIX CORE</div>
+                  <div className={styles.gatewayCylinderLedger}>Double-Entry Audit Ledger</div>
+                  <div className={styles.gatewayStackFooter}>Non-Custodial Orchestration</div>
+                </div>
+              </div>
+
+              {/* Middle — Eight Ecosystem Entities */}
+              <div className={styles.entitiesCol}>
+                {ECOSYSTEM_ENTITIES.map((ent) => {
+                  const Icon = ent.icon;
+                  return (
+                    <div key={ent.name} className={styles.entityCard}>
+                      <div className={styles.entityIconBox} aria-hidden="true">
+                        <Icon size={18} />
+                      </div>
+                      <div>
+                        <div className={styles.entityName}>{ent.name}</div>
+                        <div className={styles.entityList}>{ent.entities}</div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* Right — Append-Only Ledger Stream */}
+              <div className={styles.ledgerCard}>
+                <div className={styles.ledgerHead}>
+                  <div className={styles.entityIconBox} aria-hidden="true">
+                    <Coins size={18} />
+                  </div>
+                  <div>
+                    <div className={styles.ledgerTitle}>Append-Only Ledger Stream</div>
+                    <div className={styles.ledgerStatus}>
+                      <span className={styles.ledgerDot} aria-hidden="true" />
+                      <span>0.00000000 Variance</span>
+                    </div>
+                  </div>
+                </div>
+
+                <div className={styles.ledgerList}>
+                  {LEDGER_STREAM_ROWS.map((row) => (
+                    <div
+                      key={row.ref}
+                      className={`${styles.ledgerRow} ${
+                        row.positive ? styles.ledgerRowCredit : styles.ledgerRowAlloc
+                      }`}
+                    >
+                      <div className={styles.ledgerRowLeft}>
+                        <span
+                          className={`${styles.ledgerBadge} ${
+                            row.positive ? styles.ledgerBadgeCredit : styles.ledgerBadgeAlloc
+                          }`}
+                        >
+                          {row.type}
+                        </span>
+                        <span className={styles.ledgerRef}>{row.ref}</span>
+                      </div>
+                      <span className={row.positive ? styles.ledgerAmtPos : styles.ledgerAmtNeg}>
+                        {row.amount}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
             </div>
           </div>
         </section>
 
-        {/* 2. INTERACTIVE S.E.R.P.O. GOVERNANCE ARCHITECTURE EXPLORER */}
-        <section id="serpo" className={styles.sectionBlockAlt}>
-          <div className={styles.container}>
-            <div className={styles.sectionHeader}>
-              <span className={styles.eyebrowPill}>S.E.R.P.O. GOVERNANCE STANDARD</span>
-              <h2 className={styles.sectionTitle}>Five Pillars of Operational Separation</h2>
-              <p className={styles.sectionSubtitle}>
-                Select any pillar of our S.E.R.P.O. framework to inspect how {BRAND_CONFIG.name}{' '}
-                enforces strict structural boundaries across every ecosystem company.
-              </p>
-            </div>
+        {/* =================================================================
+            SECTION 4 — S.E.R.P.O. GOVERNANCE STANDARD
+           ================================================================= */}
+        <section id="serpo" className={styles.serpoSection}>
+          <div className={styles.shell}>
+            <div className={styles.serpoTopSplit}>
+              <div>
+                <span className={styles.eyebrow}>S.E.R.P.O. GOVERNANCE STANDARD</span>
+                <h2 className={styles.sectionTitle}>Five Pillars of Operational Separation</h2>
+                <p className={styles.sectionSubtitle}>
+                  Select any pillar of our S.E.R.P.O. framework to inspect how {BRAND_CONFIG.name}{' '}
+                  enforces strict structural boundaries across every ecosystem company.
+                </p>
+              </div>
 
-            <div className={styles.serpoExplorer}>
-              <div className={styles.serpoTabs} role="tablist">
+              <div
+                className={styles.serpoPillarStrip}
+                role="tablist"
+                aria-label="S.E.R.P.O. Pillars"
+              >
                 {SERPO_PILLARS.map((item, idx) => {
                   const active = idx === activeSerpoIdx;
                   return (
@@ -257,175 +448,211 @@ export default function AboutPage() {
                       role="tab"
                       aria-selected={active}
                       onClick={() => setActiveSerpoIdx(idx)}
-                      className={`${styles.serpoTabBtn} ${active ? styles.serpoTabActive : ''}`}
+                      className={`${styles.serpoCardTab} ${
+                        active ? styles.serpoCardTabActive : ''
+                      }`}
                     >
-                      <span className={styles.serpoLetterBadge}>{item.letter}</span>
+                      <span className={styles.serpoLetterCircle}>{item.letter}</span>
+                      <div className={styles.serpoTabTitle}>{item.title}</div>
+                      <div className={styles.serpoTabShort}>{item.short}</div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <AnimatePresence mode="wait">
+              <motion.div
+                key={activeSerpo.letter}
+                initial={{ opacity: 0, y: 8 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -8 }}
+                transition={{ duration: 0.2 }}
+                className={styles.serpoDetailCard}
+              >
+                <div className={styles.serpoArtworkFrame}>
+                  <img
+                    src="/images/about-serpo-chart.webp"
+                    alt="Quantitative market architecture curve"
+                    loading="lazy"
+                    decoding="async"
+                    width="480"
+                    height="360"
+                  />
+                </div>
+
+                <div>
+                  <span className={styles.serpoPillarTag}>
+                    Pillar {activeSerpo.letter} · {activeSerpo.title}
+                  </span>
+                  <h3 className={styles.serpoDetailHeading}>{activeSerpo.headline}</h3>
+                  <p className={styles.serpoDetailDesc}>{activeSerpo.desc}</p>
+                </div>
+
+                <div className={styles.serpoRightCol}>
+                  <ul className={styles.serpoCheckList}>
+                    {activeSerpo.checks.map((chk) => (
+                      <li key={chk} className={styles.serpoCheckItem}>
+                        <span className={styles.goldCheckBadge} aria-hidden="true">
+                          <Check size={11} strokeWidth={3} />
+                        </span>
+                        <span>{chk}</span>
+                      </li>
+                    ))}
+                  </ul>
+
+                  <Link href="/investments" className={styles.btnGoldCompact}>
+                    <span>Explore Vault Plans</span>
+                    <ArrowRight size={15} aria-hidden="true" />
+                  </Link>
+                </div>
+              </motion.div>
+            </AnimatePresence>
+          </div>
+        </section>
+
+        {/* =================================================================
+            SECTION 5 — ECOSYSTEM ROADMAP & EVOLUTION
+           ================================================================= */}
+        <section className={styles.roadmapSection}>
+          <div className={styles.shell}>
+            <div className={styles.roadmapTopSplit}>
+              <div>
+                <span className={styles.eyebrow}>ECOSYSTEM ROADMAP &amp; EVOLUTION</span>
+                <h2 className={styles.sectionTitle}>How We Built a Multi-Engine Standard</h2>
+                <p className={styles.sectionSubtitle}>
+                  From specialized algorithmic trading desks to a unified BEP-20 sovereign wealth
+                  gateway serving 25,000+ global participants.
+                </p>
+              </div>
+
+              <div className={styles.timelineTrack} role="tablist" aria-label="Ecosystem phases">
+                {EVOLUTION_PHASES.map((item, idx) => {
+                  const isActive = idx === phaseIdx;
+                  return (
+                    <button
+                      key={item.phase}
+                      type="button"
+                      role="tab"
+                      aria-selected={isActive}
+                      onClick={() => setPhaseIdx(idx)}
+                      className={`${styles.timelineStepBtn} ${isActive ? styles.isActive : ''}`}
+                    >
+                      <span className={styles.timelineNodeDot} aria-hidden="true">
+                        <span className={styles.timelineNodeInner} />
+                      </span>
                       <div>
-                        <div className={styles.serpoTabTitle}>{item.title}</div>
-                        <div className={styles.serpoTabShort}>{item.short}</div>
+                        <div className={styles.timelinePhaseTag}>{item.phase}</div>
+                        <div className={styles.timelinePhaseTitle}>{item.title}</div>
                       </div>
                     </button>
                   );
                 })}
               </div>
-
-              <AnimatePresence mode="wait">
-                <motion.div
-                  key={activeSerpo.letter}
-                  initial={{ opacity: 0, y: 10 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  exit={{ opacity: 0, y: -10 }}
-                  transition={{ duration: 0.22 }}
-                  className={styles.serpoDetailPanel}
-                >
-                  <div>
-                    <div className="inline-flex items-center gap-2 text-xs font-extrabold uppercase tracking-wider text-amber-400 mb-2">
-                      <ShieldCheck size={14} />
-                      Pillar {activeSerpo.letter} · {activeSerpo.title}
-                    </div>
-                    <h3 className="text-xl md:text-2xl font-extrabold m-0">
-                      {activeSerpo.headline}
-                    </h3>
-                    <p
-                      className="text-sm leading-relaxed mt-3 mb-0"
-                      style={{ color: 'var(--nv-text-muted)' }}
-                    >
-                      {activeSerpo.desc}
-                    </p>
-                  </div>
-
-                  <div className={styles.serpoChecklist}>
-                    {activeSerpo.checks.map((chk) => (
-                      <div key={chk} className={styles.serpoCheckRow}>
-                        <CheckCircle2 size={15} className="text-emerald-400 flex-shrink-0" />
-                        <span>{chk}</span>
-                      </div>
-                    ))}
-                  </div>
-
-                  <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-800/40">
-                    <span
-                      className="text-xs font-semibold"
-                      style={{ color: 'var(--nv-text-muted)' }}
-                    >
-                      Enforced across all 8 autonomous ecosystem entities
-                    </span>
-                    <Link href="/ecosystem">
-                      <Button variant="gold" size="sm">
-                        <span>Inspect Entities</span>
-                        <ArrowRight size={13} />
-                      </Button>
-                    </Link>
-                  </div>
-                </motion.div>
-              </AnimatePresence>
-            </div>
-          </div>
-        </section>
-
-        {/* 3. INSTITUTIONAL EVOLUTION CAROUSEL */}
-        <section className={styles.sectionBlock}>
-          <div className={styles.container}>
-            <div className={styles.sectionHeader}>
-              <span className={styles.eyebrowPill}>ECOSYSTEM ROADMAP & EVOLUTION</span>
-              <h2 className={styles.sectionTitle}>How We Built a Multi-Engine Standard</h2>
-              <p className={styles.sectionSubtitle}>
-                From specialized algorithmic trading desks to a unified BEP-20 sovereign wealth
-                gateway serving 25,000+ global participants.
-              </p>
             </div>
 
-            <div className={styles.milestoneCard}>
-              <div className={styles.milestoneStepsRow}>
-                {EVOLUTION_PHASES.map((item, idx) => (
-                  <button
-                    key={item.phase}
-                    type="button"
-                    onClick={() => setPhaseIdx(idx)}
-                    className={`${styles.milestonePill} ${idx === phaseIdx ? styles.milestonePillActive : ''}`}
-                  >
-                    <div className="text-[11px] font-extrabold text-amber-400">{item.phase}</div>
-                    <div className="text-xs font-extrabold mt-0.5">{item.title}</div>
-                  </button>
-                ))}
-              </div>
-
-              <div className="flex flex-wrap items-center justify-between gap-4 pt-2">
-                <div className="max-w-3xl">
-                  <span className="text-xs font-extrabold uppercase tracking-wider text-emerald-400">
-                    {activePhase.phase} · {activePhase.period}
-                  </span>
-                  <h3 className="text-xl font-extrabold mt-1 mb-2">{activePhase.title}</h3>
-                  <p
-                    className="text-sm leading-relaxed m-0"
-                    style={{ color: 'var(--nv-text-muted)' }}
-                  >
-                    {activePhase.summary}
-                  </p>
-                </div>
-
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setPhaseIdx(
-                        (i) => (i - 1 + EVOLUTION_PHASES.length) % EVOLUTION_PHASES.length,
-                      )
-                    }
-                    className="p-2.5 rounded-lg border border-slate-700/60 hover:border-amber-400"
-                    aria-label="Previous Phase"
-                  >
-                    <ChevronLeft size={16} />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setPhaseIdx((i) => (i + 1) % EVOLUTION_PHASES.length)}
-                    className="p-2.5 rounded-lg border border-slate-700/60 hover:border-amber-400"
-                    aria-label="Next Phase"
-                  >
-                    <ChevronRight size={16} />
-                  </button>
-                </div>
+            <div className={styles.roadmapBanner}>
+              <img
+                src="/images/about-mountain-banner.webp"
+                alt=""
+                className={styles.bannerBgImg}
+                loading="lazy"
+                decoding="async"
+                width="1800"
+                height="480"
+                aria-hidden="true"
+              />
+              <div className={styles.bannerScrim} aria-hidden="true" />
+              <div className={styles.bannerInner}>
+                <span className={styles.eyebrowDark}>
+                  {activePhase.phase} · {activePhase.period}
+                </span>
+                <h3 className={styles.bannerTitle}>{activePhase.title}</h3>
+                <p className={styles.bannerCopy}>{activePhase.summary}</p>
               </div>
             </div>
           </div>
         </section>
 
-        {/* 4. GATEWAY BOUNDARY & COMPLIANCE MATRIX */}
-        <section className={styles.sectionBlockAlt}>
-          <div className={styles.container}>
-            <div className={styles.sectionHeader}>
-              <span className={styles.eyebrowPill}>GATEWAY SPECIFICATION</span>
-              <h2 className={styles.sectionTitle}>Clear Institutional Boundaries</h2>
-              <p className={styles.sectionSubtitle}>
-                Absolute clarity on what {BRAND_CONFIG.name} Platform orchestrates versus what
-                remains strictly decoupled at the entity level.
-              </p>
-            </div>
+        {/* =================================================================
+            SECTION 6 — GATEWAY SPECIFICATION
+           ================================================================= */}
+        <section className={styles.specSection}>
+          <div className={styles.shell}>
+            <div className={styles.specGrid}>
+              <div className={styles.specHeaderCol}>
+                <span className={styles.eyebrow}>GATEWAY SPECIFICATION</span>
+                <h2 className={styles.sectionTitle}>Clear Institutional Boundaries</h2>
+                <p className={styles.sectionSubtitle}>
+                  Absolute clarity on what {BRAND_CONFIG.name} Platform orchestrates versus what
+                  remains strictly decoupled at the entity level.
+                </p>
+              </div>
 
-            <div className={styles.matrixGrid}>
-              <div className={styles.matrixCard}>
-                <div className="flex items-center gap-2 text-base font-extrabold text-emerald-400">
-                  <CheckCircle2 size={19} />
+              {/* Panel A — Orchestrated Capabilities */}
+              <div className={styles.specPanelGreen}>
+                <div className={styles.specPanelTitleGreen}>
+                  <CheckCircle2 size={18} color="#059669" aria-hidden="true" />
                   <span>What {BRAND_CONFIG.name} Gateway Orchestrates</span>
                 </div>
-                {WHAT_WE_ENABLE.map((row) => (
-                  <div key={row} className={styles.matrixRow}>
-                    <CheckCircle2 size={16} className="text-emerald-400 flex-shrink-0 mt-0.5" />
-                    <span>{row}</span>
-                  </div>
-                ))}
+                <ul className={styles.specList}>
+                  {WHAT_WE_ENABLE.map((item) => (
+                    <li key={item} className={styles.specListItem}>
+                      <CheckCircle2
+                        size={16}
+                        color="#059669"
+                        style={{ flexShrink: 0, marginTop: '2px' }}
+                        aria-hidden="true"
+                      />
+                      <span>{item}</span>
+                    </li>
+                  ))}
+                </ul>
               </div>
 
-              <div className={styles.matrixCard}>
-                <div className="flex items-center gap-2 text-base font-extrabold text-rose-400">
-                  <XCircle size={19} />
+              {/* Panel B — Prohibited Non-Custodial Guardrails */}
+              <div className={styles.specPanelRed}>
+                <div className={styles.specPanelTitleRed}>
+                  <XCircle size={18} color="#dc2626" aria-hidden="true" />
                   <span>Strict Non-Custodial Guardrails</span>
                 </div>
-                {WHAT_WE_NEVER_DO.map((row) => (
-                  <div key={row} className={styles.matrixRow}>
-                    <XCircle size={16} className="text-rose-400 flex-shrink-0 mt-0.5" />
-                    <span>{row}</span>
+                <ul className={styles.specList}>
+                  {WHAT_WE_NEVER_DO.map((item) => (
+                    <li key={item} className={styles.specListItem}>
+                      <XCircle
+                        size={16}
+                        color="#dc2626"
+                        style={{ flexShrink: 0, marginTop: '2px' }}
+                        aria-hidden="true"
+                      />
+                      <span>{item}</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        {/* =================================================================
+            SECTION 7 — FOUNDATIONAL PRINCIPLES
+           ================================================================= */}
+        <section className={styles.philSection}>
+          <div className={styles.shell}>
+            <div className={styles.philHeaderSplit}>
+              <div>
+                <span className={styles.eyebrow}>FOUNDATIONAL PRINCIPLES</span>
+                <h2 className={styles.sectionTitle}>Our Quantitative Philosophy</h2>
+              </div>
+
+              <div className={styles.philGrid}>
+                {PHILOSOPHY_CARDS.map((card) => (
+                  <div key={card.num} className={styles.philCard}>
+                    <div className={styles.philHeadRow}>
+                      <span className={styles.philNumBadge}>{card.num}</span>
+                      <div className={styles.philCardTitle}>{card.title}</div>
+                    </div>
+                    <p className={styles.philCardBody}>{card.body}</p>
                   </div>
                 ))}
               </div>
@@ -433,43 +660,51 @@ export default function AboutPage() {
           </div>
         </section>
 
-        {/* 5. QUANTITATIVE PHILOSOPHY BENTO */}
-        <section className={styles.sectionBlock}>
-          <div className={styles.container}>
-            <div className={styles.sectionHeader}>
-              <span className={styles.eyebrowPill}>FOUNDATIONAL PRINCIPLES</span>
-              <h2 className={styles.sectionTitle}>Our Quantitative Philosophy</h2>
-            </div>
+        {/* =================================================================
+            SECTION 8 — SOVEREIGN WEALTH CTA BANNER
+           ================================================================= */}
+        <section className={styles.ctaSection}>
+          <div className={styles.shell}>
+            <div className={styles.ctaBanner}>
+              <img
+                src="/images/about-mountain-banner.webp"
+                alt=""
+                className={styles.bannerBgImg}
+                loading="lazy"
+                decoding="async"
+                width="1800"
+                height="480"
+                aria-hidden="true"
+              />
+              <div className={styles.bannerScrim} aria-hidden="true" />
 
-            <div className={styles.philosophyGrid}>
-              {PHILOSOPHY_CARDS.map((card) => (
-                <SpotlightCard key={card.num} tone="gold" className={styles.philCard}>
-                  <div className={styles.philNum}>{card.num}</div>
-                  <div className={styles.philTitle}>{card.title}</div>
-                  <p className={styles.philBody}>{card.body}</p>
-                </SpotlightCard>
-              ))}
-            </div>
+              <div className={styles.ctaCopy}>
+                <span className={styles.eyebrowDark}>Sovereign Wealth Infrastructure</span>
+                <h2 className={styles.ctaHeading}>
+                  Deploy Capital Across Decoupled Quantitative &amp; Hedge Engines
+                </h2>
+                <p className={styles.ctaDesc}>
+                  Dedicated USR-xxxx BEP-20 USDT treasury routing, row-locked double-entry MySQL
+                  accounting, and eight specialized market ecosystems under one roof.
+                </p>
+              </div>
 
-            <div className="mt-10 flex flex-wrap items-center justify-center gap-3">
-              <Link href="/ecosystem">
-                <Button variant="gold" size="lg">
-                  <Layers size={16} />
-                  <span>Explore All 8 Engines</span>
-                </Button>
-              </Link>
-              <Link href="/contact">
-                <Button variant="secondary" size="lg">
-                  <span>Connect With Institutional Desk</span>
-                  <ArrowRight size={16} />
-                </Button>
-              </Link>
+              <div className={styles.ctaActions}>
+                <Link href="/register" className={styles.btnGoldCompact}>
+                  <span>Open Sovereign Account</span>
+                  <ArrowRight size={15} aria-hidden="true" />
+                </Link>
+                <Link href="/contact" className={styles.ctaOutlineBtn}>
+                  <span>Institutional Desk</span>
+                </Link>
+              </div>
             </div>
           </div>
         </section>
       </main>
 
-      <SiteFooter />
+      {/* SECTION 9 — Institutional Footer */}
+      <SiteFooter hideTopCta />
     </div>
   );
 }
