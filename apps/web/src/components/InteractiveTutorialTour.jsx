@@ -120,14 +120,14 @@ const USER_TUTORIAL_STEPS = [
 const ADMIN_TUTORIAL_STEPS = [
   {
     id: 'admin-command-deck',
-    title: 'Operations Command Deck',
-    subtitle: 'Platform-wide telemetry, liquidity & SLA metrics',
+    title: 'Master Ops Command & Telemetry',
+    subtitle: 'Unified treasury operations, solvency proof & SLA metrics',
     description:
-      'Monitor aggregate USDT vault liquidity, pending deposit/withdrawal queues, active user sessions, and double-entry ledger equity across the platform in real-time.',
+      'Monitor aggregate USDT wallet equity, double-entry solvency proofs, pending deposit/withdrawal queues, circuit breakers, and active platform sessions in one command console.',
     targetSelector:
       '[data-tour="admin-command-deck"], [data-tour="dock-dashboard"], [data-tour="admin-nav-dashboard"]',
-    fallbackRoute: '/admin/dashboard',
-    highlightHint: 'Command · Ops Deck',
+    fallbackRoute: '/admin/master',
+    highlightHint: 'Command · Master Ops Command',
     icon: LayoutDashboard,
   },
   {

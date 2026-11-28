@@ -566,6 +566,33 @@ export function buildAdminInvestmentWhere(
     ];
   }
 
+  const parseDateBound = (val: unknown, endOfDay = false): Date | undefined => {
+    const raw = String(val || '').trim();
+    if (!raw) return undefined;
+    const d = new Date(
+      raw.length === 10 ? `${raw}${endOfDay ? 'T23:59:59.999Z' : 'T00:00:00.000Z'}` : raw,
+    );
+    return Number.isNaN(d.getTime()) ? undefined : d;
+  };
+
+  const sFrom = parseDateBound(rawQuery.startFrom, false);
+  const sTo = parseDateBound(rawQuery.startTo, true);
+  if (sFrom || sTo) {
+    where.startDate = {
+      ...(sFrom ? { gte: sFrom } : {}),
+      ...(sTo ? { lte: sTo } : {}),
+    };
+  }
+
+  const mFrom = parseDateBound(rawQuery.maturityFrom, false);
+  const mTo = parseDateBound(rawQuery.maturityTo, true);
+  if (mFrom || mTo) {
+    where.maturityDate = {
+      ...(mFrom ? { gte: mFrom } : {}),
+      ...(mTo ? { lte: mTo } : {}),
+    };
+  }
+
   return where;
 }
 

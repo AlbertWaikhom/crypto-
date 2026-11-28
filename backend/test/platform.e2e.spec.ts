@@ -1591,4 +1591,28 @@ describe('NAVRIX Live MySQL End-to-End API & Financial Transaction Suite', () =>
     expect(pwdAudit).not.toBeNull();
     expect(JSON.stringify(pwdAudit?.newValue || {})).not.toContain(nextPass);
   }, 60_000);
+
+  it('19. Admin Automated Yield overview metrics, complete investment schedule view, and strict RBAC enforcement', async () => {
+    await request(app.getHttpServer())
+      .get('/api/v1/admin/yield/overview')
+      .set('Authorization', `Bearer ${bobToken}`)
+      .expect(403);
+
+    const ovRes = await request(app.getHttpServer())
+      .get('/api/v1/admin/yield/overview')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(200);
+    expect(ovRes.body.data).toHaveProperty('actionPreview');
+    expect(ovRes.body.data).toHaveProperty('executionHealth');
+    expect(ovRes.body.data).toHaveProperty('scheduleSummary');
+
+    const schedRes = await request(app.getHttpServer())
+      .get(`/api/v1/admin/investments/${activeInvestmentUid}/schedule`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(200);
+    expect(schedRes.body.data.investmentUid).toBe(activeInvestmentUid);
+    expect(schedRes.body.data).toHaveProperty('overview');
+    expect(Array.isArray(schedRes.body.data.completeSchedule)).toBe(true);
+    expect(schedRes.body.data.overview.totalCalendarDays).toBeGreaterThanOrEqual(1);
+  }, 30_000);
 });

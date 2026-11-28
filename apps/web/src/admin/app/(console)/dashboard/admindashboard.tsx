@@ -2,7 +2,10 @@
 
 import * as React from 'react';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import { useQuery } from '@tanstack/react-query';
+import { isMasterAdminRole } from '@navrix/types';
+import { useAdminStore } from '../../../store/admin-store';
 import {
   Bar,
   BarChart,
@@ -43,7 +46,7 @@ import {
 import { adminApi } from '../../../lib/api';
 import styles from './admin-dashboard.module.css';
 
-interface AdminDashboardData {
+export interface AdminDashboardData {
   totalUsers: number;
   pendingDeposits: number;
   approvedDeposits: number;
@@ -69,12 +72,26 @@ interface AdminDashboardData {
 }
 
 export default function AdminDashboardPage() {
+  const router = useRouter();
+  const user = useAdminStore((s) => s.user);
+  const isMaster = Boolean(user && isMasterAdminRole(user.role));
   const [queueTab, setQueueTab] = React.useState<string>('deposits');
+
+  React.useEffect(() => {
+    if (isMaster) {
+      router.replace('/admin/master');
+    }
+  }, [isMaster, router]);
 
   const { data, isLoading, isFetching, refetch } = useQuery({
     queryKey: ['admin-dashboard'],
     queryFn: () => adminApi<AdminDashboardData>('/admin/dashboard'),
+    enabled: !isMaster,
   });
+
+  if (isMaster) {
+    return null;
+  }
 
   const totalDepositedNum = Number(data?.totalDeposited ?? 0);
   const totalWithdrawnNum = Number(data?.totalWithdrawn ?? 0);

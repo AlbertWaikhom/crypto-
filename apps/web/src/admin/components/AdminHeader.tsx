@@ -19,8 +19,8 @@ function resolveAdminTitle(pathname: string): { title: string; subtitle: string 
   const clean = pathname.replace(/^\/admin/, '') || '/dashboard';
   if (clean.startsWith('/master')) {
     return {
-      title: 'Master Sovereign Command',
-      subtitle: 'Double-Entry Solvency & Circuit Breakers',
+      title: 'Master Ops Command',
+      subtitle: 'Treasury Operations, Double-Entry Solvency & Sovereign Controls',
     };
   }
   if (clean.startsWith('/deposits')) {
@@ -92,7 +92,7 @@ export function AdminHeader({ pathname, isMaster, onOpenMobileMenu }: AdminHeade
           <Menu className="h-4 w-4" />
         </button>
 
-        <Link href="/admin/dashboard" className={styles.mobileLogo}>
+        <Link href={isMaster ? '/admin/master' : '/admin/dashboard'} className={styles.mobileLogo}>
           <Image src="/brand/logo-mark.png" alt={BRAND_CONFIG.name} width={24} height={24} />
         </Link>
 
@@ -119,11 +119,11 @@ export function AdminHeader({ pathname, isMaster, onOpenMobileMenu }: AdminHeade
           <HelpCircle className="h-3.5 w-3.5 text-amber-400" />
         </button>
 
-        {isMaster ? (
+        {isMaster && !pathname.startsWith('/admin/master') ? (
           <Link href="/admin/master" className={styles.masterCtaWrap}>
             <Button variant="gold" size="sm" className={styles.compactCta}>
               <Crown className="h-3.5 w-3.5" />
-              Master
+              Master Ops Command
             </Button>
           </Link>
         ) : null}

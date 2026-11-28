@@ -383,6 +383,27 @@ export class AdminController {
     return this.adminService.getYieldPlanOverview(req.query as Record<string, unknown>);
   }
 
+  @Get('yield/overview')
+  @ApiOperation({
+    summary: 'Automated yield overview, liability coverage, schedule calendar & execution health',
+  })
+  async getAutomatedYieldOverview() {
+    return this.adminService.getAutomatedYieldOverview();
+  }
+
+  @Get('investments/:id/schedule')
+  @ApiOperation({
+    summary: 'Retrieve complete calendar-day-by-calendar-day yield schedule for an investment',
+  })
+  async getInvestmentSchedule(@Param('id') id: string, @Req() req: Request) {
+    const q = req.query as Record<string, unknown>;
+    return this.adminService.getInvestmentCompleteSchedule(id, {
+      status: q.status ? String(q.status) : undefined,
+      dateFrom: q.dateFrom ? String(q.dateFrom) : undefined,
+      dateTo: q.dateTo ? String(q.dateTo) : undefined,
+    });
+  }
+
   @Get('investments')
   @ApiOperation({ summary: 'List all customer investment records (paginated + PDF export)' })
   async getInvestments(@Req() req: Request, @Res({ passthrough: true }) res: Response) {

@@ -1,8 +1,10 @@
 import { prisma, Prisma } from '@navrix/database';
 import { describe, expect, it, vi } from 'vitest';
 import {
+  buildCompleteInvestmentScheduleView,
   countWeekdayAndWeekendDays,
   generateVariableDailySchedule,
+  getAdminAutomatedYieldOverview,
   getUserInvestmentPortfolioSummary,
   isEligibleYieldDay,
   runAutomatedYieldSweep,
@@ -464,5 +466,157 @@ describe('NAVRIX Automated Period Yield Engine (Decimal Math & Reconciliation)',
     } finally {
       vi.restoreAllMocks();
     }
+  });
+
+  it('builds complete day-by-day investment schedule with weekend exclusions and running decimal cumulative sum', async () => {
+    // 2026-11-26 (Thursday) -> +1d = Friday (D1 Credited), +2d = Saturday (D2 Skipped Weekend), +3d = Sunday (D3 Skipped Weekend), +4d = Monday (D4 Scheduled/Due)
+    const startDate = new Date('2026-11-26T10:00:00.000Z');
+    const maturityDate = new Date('2026-11-30T10:00:00.000Z');
+    const mockPrisma = {
+      investment: {
+        findFirst: async () => ({
+          id: 'inv-sched-1',
+          investmentUid: 'INV-SCHED-001',
+          principalAmount: new Prisma.Decimal('1000.00'),
+          interestRate: new Prisma.Decimal('10.00'),
+          totalReturnRate: new Prisma.Decimal('10.00'),
+          expectedTotalReturn: new Prisma.Decimal('100.00'),
+          accruedYieldNet: new Prisma.Decimal('50.00'),
+          interestAmount: new Prisma.Decimal('50.00'),
+          yieldSchedule: 'WEEKDAYS_ONLY',
+          status: 'ACTIVE',
+          startDate,
+          maturityDate,
+          principalReleasedAt: null,
+          principalReleaseLedgerId: null,
+          termsSnapshot: { durationDays: 4, yieldSchedule: 'WEEKDAYS_ONLY', name: 'Core 4D' },
+          user: {
+            publicUid: 'USR-000101',
+            name: 'Tester',
+            email: 't@navrix.local',
+            status: 'ACTIVE',
+          },
+          plan: {
+            code: 'CORE-4D',
+            name: 'Core 4D',
+            durationDays: 4,
+            totalReturnRate: new Prisma.Decimal('10.00'),
+            yieldSchedule: 'WEEKDAYS_ONLY',
+          },
+          dailySchedules: [
+            {
+              id: 'ds-1',
+              dayNumber: 1,
+              scheduledDate: new Date('2026-11-27T10:00:00.000Z'), // Friday
+              periodKey: 'DAY-1',
+              scheduledRate: new Prisma.Decimal('5.00'),
+              scheduledAmount: new Prisma.Decimal('50.00'),
+              entryType: 'SCHEDULED_ALLOCATION',
+              status: 'SETTLED',
+              settledAt: new Date('2026-11-27T10:05:00.000Z'),
+              errorMessage: null,
+              interestRecord: {
+                interestUid: 'INT-1',
+                amount: new Prisma.Decimal('50.00'),
+                creditedAt: new Date('2026-11-27T10:05:00.000Z'),
+                adjustmentReason: null,
+                ledgerEntry: { ledgerUid: 'LED-1' },
+              },
+            },
+            {
+              id: 'ds-2',
+              dayNumber: 2,
+              scheduledDate: new Date('2026-11-30T10:00:00.000Z'), // Monday
+              periodKey: 'DAY-2',
+              scheduledRate: new Prisma.Decimal('5.00'),
+              scheduledAmount: new Prisma.Decimal('50.00'),
+              entryType: 'SCHEDULED_ALLOCATION',
+              status: 'PENDING',
+              settledAt: null,
+              errorMessage: null,
+              interestRecord: null,
+            },
+          ],
+          interestRecords: [
+            {
+              interestUid: 'INT-1',
+              dayNumber: 1,
+              amount: new Prisma.Decimal('50.00'),
+              creditedAt: new Date('2026-11-27T10:05:00.000Z'),
+              entryType: 'SCHEDULED_ALLOCATION',
+              adjustmentReason: null,
+              description: null,
+              ledgerEntry: { ledgerUid: 'LED-1' },
+            },
+          ],
+        }),
+      },
+    } as any;
+
+    const full = await buildCompleteInvestmentScheduleView(mockPrisma, 'INV-SCHED-001');
+    expect(full).not.toBeNull();
+    expect(full!.overview.totalCalendarDays).toBe(4);
+    expect(full!.overview.totalEligibleDays).toBe(2);
+    expect(full!.overview.completedEligibleDays).toBe(1);
+    expect(full!.overview.excludedWeekendDays).toBe(2);
+    expect(full!.completeSchedule).toHaveLength(4);
+
+    const wkndRows = full!.completeSchedule.filter((r) => r.status === 'SKIPPED_WEEKEND');
+    expect(wkndRows).toHaveLength(2);
+    expect(
+      wkndRows.every((r) => r.eligibleDayNumber === null && r.scheduledYieldAmount === '0.00'),
+    ).toBe(true);
+    expect(full!.completeSchedule[0].status).toBe('CREDITED');
+    expect(full!.completeSchedule[0].cumulativeSettledEarnings).toBe('50.00');
+    expect(full!.completeSchedule[0].ledgerRef).toBe('LED-1');
+
+    const onlyWknd = await buildCompleteInvestmentScheduleView(mockPrisma, 'INV-SCHED-001', {
+      status: 'SKIPPED_WEEKEND',
+    });
+    expect(onlyWknd!.completeSchedule).toHaveLength(2);
+  });
+
+  it('returns null execution success rate when zero scheduler runs exist in getAdminAutomatedYieldOverview', async () => {
+    const mockPrisma = {
+      investment: { findMany: async () => [] },
+      interestRecord: {
+        aggregate: async () => ({ _sum: { amount: new Prisma.Decimal(0) }, _count: { id: 0 } }),
+        findFirst: async () => null,
+      },
+      investmentDailySchedule: {
+        aggregate: async () => ({
+          _sum: { scheduledAmount: new Prisma.Decimal(0) },
+          _count: { id: 0 },
+        }),
+        count: async () => 0,
+        findFirst: async () => null,
+        findMany: async () => [],
+      },
+      wallet: {
+        aggregate: async () => ({
+          _sum: {
+            availableBalance: new Prisma.Decimal(0),
+            availableProfit: new Prisma.Decimal(0),
+            lockedBalance: new Prisma.Decimal(0),
+            investedBalance: new Prisma.Decimal(0),
+          },
+        }),
+      },
+      deposit: {
+        aggregate: async () => ({
+          _sum: { verifiedAmount: new Prisma.Decimal(0), requestedAmount: new Prisma.Decimal(0) },
+        }),
+      },
+      withdrawal: { aggregate: async () => ({ _sum: { amount: new Prisma.Decimal(0) } }) },
+      yieldJobRun: {
+        findMany: async () => [],
+        count: async () => 0,
+      },
+    } as any;
+
+    const overview = await getAdminAutomatedYieldOverview(mockPrisma);
+    expect(overview.executionHealth.totalExecutions).toBe(0);
+    expect(overview.executionHealth.successRatePct).toBeNull();
+    expect(overview.actionPreview.dueSchedulesCount).toBe(0);
   });
 });

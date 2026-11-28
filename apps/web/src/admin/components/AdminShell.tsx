@@ -52,13 +52,19 @@ const ADMIN_GROUPS: AdminNavGroup[] = [
     heading: 'Command',
     items: [
       {
+        href: '/admin/master',
+        label: 'Master Ops Command',
+        icon: Crown,
+        masterOnly: true,
+        tourId: 'admin-command-deck',
+      },
+      {
         href: '/admin/dashboard',
         label: 'Ops Deck',
         icon: LayoutDashboard,
         masterOnly: false,
         tourId: 'admin-command-deck',
       },
-      { href: '/admin/master', label: 'Master Command', icon: Crown, masterOnly: true },
     ],
   },
   {
@@ -202,40 +208,40 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
 
   const isMaster = isMasterAdminRole(user.role);
   const isRouteActive = (href: string) => pathname === href || pathname.startsWith(`${href}/`);
-  const isFixedDashboard = pathname === '/admin/dashboard' || pathname === '/admin/master';
+  const isFixedDashboard = pathname === '/admin/dashboard' && !isMaster;
 
   const dockItems: MobileDockItem[] = [
-    {
-      id: 'ops',
-      label: 'Ops Deck',
-      icon: <LayoutDashboard className="h-[18px] w-[18px]" />,
-      active: isRouteActive('/admin/dashboard'),
-      onSelect: () => {
-        setMobileOpen(false);
-        router.push('/admin/dashboard');
-      },
-    },
     isMaster
       ? {
-          id: 'master',
-          label: 'Master',
+          id: 'master-ops',
+          label: 'Command',
           icon: <Crown className="h-[18px] w-[18px]" />,
-          active: isRouteActive('/admin/master'),
+          active: isRouteActive('/admin/master') || isRouteActive('/admin/dashboard'),
           onSelect: () => {
             setMobileOpen(false);
             router.push('/admin/master');
           },
         }
       : {
-          id: 'users',
-          label: 'Users',
-          icon: <Users className="h-[18px] w-[18px]" />,
-          active: isRouteActive('/admin/users'),
+          id: 'ops',
+          label: 'Ops Deck',
+          icon: <LayoutDashboard className="h-[18px] w-[18px]" />,
+          active: isRouteActive('/admin/dashboard'),
           onSelect: () => {
             setMobileOpen(false);
-            router.push('/admin/users');
+            router.push('/admin/dashboard');
           },
         },
+    {
+      id: 'users',
+      label: 'Users',
+      icon: <Users className="h-[18px] w-[18px]" />,
+      active: isRouteActive('/admin/users'),
+      onSelect: () => {
+        setMobileOpen(false);
+        router.push('/admin/users');
+      },
+    },
     {
       id: 'deposits',
       label: 'Deposits',
@@ -287,7 +293,7 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
       >
         <div className={styles.brandHeader}>
           <Link
-            href="/admin/dashboard"
+            href={isMaster ? '/admin/master' : '/admin/dashboard'}
             onClick={() => setMobileOpen(false)}
             className={styles.brandRow}
           >
@@ -303,7 +309,7 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
             <div>
               <div className={styles.brandTitle}>{BRAND_CONFIG.name}</div>
               <div className={styles.brandRoleSub}>
-                {isMaster ? 'MASTER COMMAND' : 'OPS CONSOLE'}
+                {isMaster ? 'MASTER OPS COMMAND' : 'OPS CONSOLE'}
               </div>
             </div>
           </Link>
@@ -319,7 +325,12 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
 
         <div className={styles.navScrollArea}>
           {ADMIN_GROUPS.map((group) => {
-            const visibleItems = group.items.filter((i) => !i.masterOnly || isMaster);
+            const visibleItems = group.items.filter((i) => {
+              if (group.heading === 'Command' && isMaster && i.href === '/admin/dashboard') {
+                return false;
+              }
+              return !i.masterOnly || isMaster;
+            });
             if (visibleItems.length === 0) return null;
             return (
               <div key={group.heading} className={styles.navGroup}>

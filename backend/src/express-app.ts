@@ -96,6 +96,7 @@ import {
 } from './common/investment-overview';
 import {
   applyManualYieldCorrectionInternal,
+  buildCompleteInvestmentScheduleView,
   countWeekdayAndWeekendDays,
   getAdminAutomatedYieldOverview,
   getConfiguredBusinessTimezone,
@@ -1621,7 +1622,15 @@ async function releaseInvestmentPrincipalInternal(
  */
 let maturityCheckInFlight = false;
 async function processDueInvestmentMaturities(userIdFilter?: string) {
-  if (maturityCheckInFlight && !userIdFilter) return { maturedCount: 0, releasedCount: 0 };
+  if (maturityCheckInFlight && !userIdFilter) {
+    return {
+      processedCount: 0,
+      maturedCount: 0,
+      releasedCount: 0,
+      skippedCount: 0,
+      failedCount: 0,
+    };
+  }
   if (!userIdFilter) maturityCheckInFlight = true;
   try {
     const now = new Date();
@@ -1640,6 +1649,8 @@ async function processDueInvestmentMaturities(userIdFilter?: string) {
     const runtime = dueActive.length > 0 ? await getRuntimeSettings() : null;
     let maturedCount = 0;
     let releasedCount = 0;
+    let skippedCount = 0;
+    let failedCount = 0;
 
     for (const item of dueActive) {
       try {
@@ -1650,8 +1661,11 @@ async function processDueInvestmentMaturities(userIdFilter?: string) {
           if (!res.alreadyReleased) {
             maturedCount += 1;
             releasedCount += 1;
+          } else {
+            skippedCount += 1;
           }
         } else {
+          let didMature = false;
           await prisma.$transaction(async (tx) => {
             await tx.$queryRaw`SELECT id FROM investments WHERE id = ${item.id} FOR UPDATE`;
             const fresh = await tx.investment.findUnique({ where: { id: item.id } });
@@ -1681,16 +1695,25 @@ async function processDueInvestmentMaturities(userIdFilter?: string) {
                 },
                 tx,
               );
-              maturedCount += 1;
+              didMature = true;
             }
           });
+          if (didMature) maturedCount += 1;
+          else skippedCount += 1;
         }
       } catch (err) {
+        failedCount += 1;
         console.warn(`[Maturity Processor] Failed on ${item.investmentUid}:`, err);
       }
     }
 
-    return { maturedCount, releasedCount };
+    return {
+      processedCount: dueActive.length,
+      maturedCount,
+      releasedCount,
+      skippedCount,
+      failedCount,
+    };
   } finally {
     if (!userIdFilter) maturityCheckInFlight = false;
   }
@@ -8672,6 +8695,15 @@ router.get(
       allowedSortFields: ['creditedAt', 'amount', 'periodKey'],
     });
     const where: Prisma.InterestRecordWhereInput = {};
+    if (pq.status) {
+      where.status = pq.status;
+    }
+    const rawEntryType = String(rawQuery.entryType || '')
+      .trim()
+      .toUpperCase();
+    if (rawEntryType) {
+      where.entryType = rawEntryType;
+    }
     if (pq.q) {
       where.OR = [
         { interestUid: { contains: pq.q } },
@@ -8700,7 +8732,15 @@ router.get(
       take,
       include: {
         user: { select: { publicUid: true, name: true, email: true } },
-        investment: { select: { investmentUid: true, principalAmount: true } },
+        investment: {
+          select: {
+            investmentUid: true,
+            principalAmount: true,
+            plan: { select: { code: true, name: true } },
+          },
+        },
+        schedule: { select: { scheduledAmount: true, scheduledDate: true, status: true } },
+        ledgerEntry: { select: { ledgerUid: true } },
       },
     });
 
@@ -9274,38 +9314,299 @@ router.get(
   requireAuth,
   requireAdmin,
   asyncHandler(async (req, res) => {
-    const pq = parsePaginationQuery(req.query as Record<string, unknown>, {
+    const rawQuery = req.query as Record<string, unknown>;
+    const pq = parsePaginationQuery(rawQuery, {
       defaultLimit: 10,
       defaultSortBy: 'startedAt',
       allowedSortFields: ['startedAt', 'completedAt', 'settledCount', 'failedCount', 'status'],
     });
     const where: Prisma.YieldJobRunWhereInput = {};
     if (pq.status) where.status = pq.status;
+    const triggerFilter = String(rawQuery.triggerType || '')
+      .trim()
+      .toUpperCase();
+    if (triggerFilter) where.triggerType = triggerFilter;
+    const dateRange = buildDateRangeFilter(pq.dateFrom, pq.dateTo);
+    if (dateRange) where.startedAt = dateRange;
     if (pq.q) {
       where.OR = [{ runUid: { contains: pq.q } }, { triggerType: { contains: pq.q } }];
     }
 
     const total = await prisma.yieldJobRun.count({ where });
     const pagination = buildPaginationMeta(pq.page, pq.limit, total);
+    const take =
+      pq.isPdfExport && pq.exportScope === 'all' ? MAX_PDF_EXPORT_ROWS : pagination.limit;
+    const skip =
+      pq.isPdfExport && pq.exportScope === 'all' ? 0 : (pagination.page - 1) * pagination.limit;
+
     const items = await prisma.yieldJobRun.findMany({
       where,
       orderBy: buildDeterministicOrderBy(pq.sortBy, pq.sortOrder),
-      skip: (pagination.page - 1) * pagination.limit,
-      take: pagination.limit,
+      skip,
+      take,
     });
+
+    const triggerUserIds = Array.from(
+      new Set(items.map((r) => r.triggeredById).filter((x): x is string => Boolean(x))),
+    );
+    const triggerUsers =
+      triggerUserIds.length > 0
+        ? await prisma.user.findMany({
+            where: { id: { in: triggerUserIds } },
+            select: { id: true, publicUid: true, name: true },
+          })
+        : [];
+    const userById = new Map(triggerUsers.map((u) => [u.id, u]));
+
+    const sanitizeLogText = (raw: string | null) =>
+      raw
+        ? raw
+            .replace(/mysql:\/\/[^\s]+/gi, '[REDACTED_DSN]')
+            .replace(/Bearer\s+[A-Za-z0-9._-]+/gi, 'Bearer [REDACTED]')
+        : null;
+
+    const mappedItems = items.map((r) => {
+      const skippedCount = Math.max(0, r.processedCount - r.settledCount - r.failedCount);
+      const durationMs =
+        r.completedAt && r.startedAt
+          ? Math.max(0, r.completedAt.getTime() - r.startedAt.getTime())
+          : null;
+      const actor = r.triggeredById ? userById.get(r.triggeredById) : null;
+      return {
+        ...r,
+        skippedCount,
+        durationMs,
+        executionMode: r.triggerType === 'MANUAL_ADMIN_RUN' ? 'Manual' : 'Automatic',
+        triggeredByName: actor ? `${actor.name} (${actor.publicUid})` : 'System Scheduler',
+        errorSummary: sanitizeLogText(r.errorSummary),
+        totalYieldDistributed: r.totalYieldDistributed.toFixed(2),
+      };
+    });
+
+    if (pq.isPdfExport) {
+      const pdf = await generateNavrixPdfBuffer({
+        title: 'Automated Yield Scheduler Execution Logs',
+        subtitle: 'UTC Yield Engine Sweeps, Settled Totals & Diagnostic Audit',
+        reportType: 'ADMIN_YIELD_LOGS',
+        generatedBy: `${req.user.name} (${req.user.publicUid})`,
+        scopeLabel:
+          pq.exportScope === 'all'
+            ? `All Filtered Runs (${mappedItems.length} of ${total})`
+            : `Current Page ${pagination.page} (${mappedItems.length} rows)`,
+        appliedFilters: [
+          ...(pq.status ? [`Status=${pq.status}`] : []),
+          ...(triggerFilter ? [`Trigger=${triggerFilter}`] : []),
+          ...(pq.q ? [`Search="${pq.q}"`] : []),
+        ],
+        totalMatchedRecords: total,
+        rows: mappedItems,
+        filenamePrefix: 'navrix-yield-scheduler-logs',
+        columns: [
+          { header: 'Run UID', width: 95, value: (r) => r.runUid },
+          { header: 'Trigger', width: 95, value: (r) => `${r.executionMode} (${r.triggerType})` },
+          { header: 'Status', width: 70, value: (r) => r.status },
+          {
+            header: 'Processed / OK / Fail',
+            width: 90,
+            value: (r) => `${r.processedCount} / ${r.settledCount} / ${r.failedCount}`,
+          },
+          {
+            header: 'Distributed',
+            width: 85,
+            align: 'right',
+            value: (r) => `${formatPdfAmount(r.totalYieldDistributed, 'USDT')}`,
+          },
+          { header: 'Started At', width: 105, value: (r) => formatPdfTimestampUtc(r.startedAt) },
+        ],
+      });
+      return sendPdfResponse(res, pdf, 'navrix-yield-scheduler-logs');
+    }
 
     return sendSuccess(
       res,
       {
-        items: items.map((r) => ({
-          ...r,
-          totalYieldDistributed: r.totalYieldDistributed.toFixed(2),
-        })),
+        items: mappedItems,
         total,
         page: pagination.page,
         limit: pagination.limit,
         pagination,
       },
+      200,
+      pagination,
+    );
+  }),
+);
+
+router.get(
+  '/admin/yield/maturities',
+  requireAuth,
+  requireAdmin,
+  asyncHandler(async (req, res) => {
+    const rawQuery = req.query as Record<string, unknown>;
+    const pq = parsePaginationQuery(rawQuery, {
+      defaultLimit: 10,
+      defaultSortBy: 'maturityDate',
+      allowedSortFields: ['maturityDate', 'principalAmount', 'status', 'createdAt'],
+    });
+    const now = new Date();
+    const endOfToday = new Date(now);
+    endOfToday.setUTCHours(23, 59, 59, 999);
+    const windowParam = String(rawQuery.window || 'all')
+      .trim()
+      .toLowerCase();
+    const statusParam = String(rawQuery.status || '')
+      .trim()
+      .toUpperCase();
+
+    const where: Prisma.InvestmentWhereInput = {};
+    if (statusParam === 'COMPLETED') {
+      where.status = InvestmentStatus.COMPLETED;
+    } else if (statusParam === 'PENDING') {
+      where.OR = [
+        { status: InvestmentStatus.MATURED, principalReleasedAt: null },
+        { status: InvestmentStatus.ACTIVE, maturityDate: { lte: now } },
+      ];
+    } else {
+      where.status = {
+        in: [InvestmentStatus.ACTIVE, InvestmentStatus.MATURED, InvestmentStatus.COMPLETED],
+      };
+    }
+
+    if (windowParam === 'today') {
+      where.maturityDate = { gte: new Date(now.setUTCHours(0, 0, 0, 0)), lte: endOfToday };
+    } else if (windowParam === '7d') {
+      where.maturityDate = { lte: new Date(Date.now() + 7 * 86_400_000) };
+    } else if (windowParam === '30d') {
+      where.maturityDate = { lte: new Date(Date.now() + 30 * 86_400_000) };
+    }
+
+    if (pq.q) {
+      where.AND = [
+        {
+          OR: [
+            { investmentUid: { contains: pq.q } },
+            { user: { is: { name: { contains: pq.q } } } },
+            { user: { is: { publicUid: { contains: pq.q } } } },
+            { user: { is: { email: { contains: pq.q } } } },
+            { plan: { is: { name: { contains: pq.q } } } },
+          ],
+        },
+      ];
+    }
+
+    const [total, depositSum, withdrawalSum] = await Promise.all([
+      prisma.investment.count({ where }),
+      prisma.deposit.aggregate({
+        where: { status: 'APPROVED' },
+        _sum: { verifiedAmount: true, requestedAmount: true },
+      }),
+      prisma.withdrawal.aggregate({ where: { status: 'COMPLETED' }, _sum: { amount: true } }),
+    ]);
+
+    const availableTreasury = Prisma.Decimal.max(
+      new Prisma.Decimal(0),
+      new Prisma.Decimal(
+        depositSum._sum.verifiedAmount || depositSum._sum.requestedAmount || 0,
+      ).minus(new Prisma.Decimal(withdrawalSum._sum.amount || 0)),
+    );
+
+    const pagination = buildPaginationMeta(pq.page, pq.limit, total);
+    const take =
+      pq.isPdfExport && pq.exportScope === 'all' ? MAX_PDF_EXPORT_ROWS : pagination.limit;
+    const skip =
+      pq.isPdfExport && pq.exportScope === 'all' ? 0 : (pagination.page - 1) * pagination.limit;
+
+    const rows = await prisma.investment.findMany({
+      where,
+      orderBy: buildDeterministicOrderBy(pq.sortBy, pq.sortOrder),
+      skip,
+      take,
+      include: {
+        user: { select: { publicUid: true, name: true, email: true } },
+        plan: { select: { code: true, name: true, durationDays: true, totalReturnRate: true } },
+      },
+    });
+
+    const mapped = rows.map((inv) => {
+      const principalDec = new Prisma.Decimal(inv.principalAmount || 0);
+      const settledDec = new Prisma.Decimal(inv.accruedYieldNet || inv.interestAmount || 0);
+      const expDec =
+        Number(inv.expectedTotalReturn || 0) > 0
+          ? new Prisma.Decimal(inv.expectedTotalReturn)
+          : principalDec
+              .mul(new Prisma.Decimal(inv.totalReturnRate || inv.interestRate || 0))
+              .div(100);
+      const remainingYieldDec = Prisma.Decimal.max(new Prisma.Decimal(0), expDec.minus(settledDec));
+      const remDays = inv.maturityDate
+        ? Math.max(0, Math.ceil((new Date(inv.maturityDate).getTime() - Date.now()) / 86_400_000))
+        : 0;
+      const settlementStatus = inv.principalReleasedAt
+        ? 'SETTLED'
+        : inv.status === InvestmentStatus.MATURED ||
+            (inv.maturityDate && new Date(inv.maturityDate) <= new Date())
+          ? 'SETTLEMENT_PENDING'
+          : 'UPCOMING';
+
+      return {
+        investmentUid: inv.investmentUid,
+        investorName: inv.user.name,
+        investorUid: inv.user.publicUid,
+        investorEmail: inv.user.email,
+        planCode: inv.plan?.code || null,
+        planName: inv.plan?.name || 'Investment Plan',
+        principalAmount: principalDec.toFixed(2),
+        settledEarnings: settledDec.toFixed(2),
+        remainingScheduledEarnings: remainingYieldDec.toFixed(2),
+        maturityDate: inv.maturityDate,
+        remainingDays: remDays,
+        fundingAvailableUsdt: availableTreasury.toFixed(2),
+        hasSufficientFunding: availableTreasury.gte(principalDec),
+        status: inv.status,
+        settlementStatus,
+        settlementReference: inv.principalReleaseLedgerId || null,
+        principalReleasedAt: inv.principalReleasedAt,
+      };
+    });
+
+    if (pq.isPdfExport) {
+      const pdf = await generateNavrixPdfBuffer({
+        title: 'Admin Maturity & Principal Settlement Report',
+        subtitle: 'Upcoming Maturities, Funding Coverage & Settlement References',
+        reportType: 'ADMIN_MATURITIES',
+        generatedBy: `${req.user.name} (${req.user.publicUid})`,
+        scopeLabel: `Page ${pagination.page} (${mapped.length} of ${total})`,
+        appliedFilters: [
+          ...(windowParam !== 'all' ? [`Window=${windowParam}`] : []),
+          ...(statusParam ? [`Status=${statusParam}`] : []),
+        ],
+        totalMatchedRecords: total,
+        rows: mapped,
+        filenamePrefix: 'navrix-admin-maturities',
+        columns: [
+          { header: 'Investment ID', width: 95, value: (r) => r.investmentUid },
+          { header: 'Investor', width: 110, value: (r) => `${r.investorName} (${r.investorUid})` },
+          {
+            header: 'Principal',
+            width: 80,
+            align: 'right',
+            value: (r) => formatPdfAmount(r.principalAmount, 'USDT'),
+          },
+          {
+            header: 'Settled Yield',
+            width: 80,
+            align: 'right',
+            value: (r) => formatPdfAmount(r.settledEarnings, 'USDT'),
+          },
+          { header: 'Maturity', width: 95, value: (r) => formatPdfTimestampUtc(r.maturityDate) },
+          { header: 'Settlement', width: 95, value: (r) => r.settlementStatus },
+        ],
+      });
+      return sendPdfResponse(res, pdf, 'navrix-admin-maturities');
+    }
+
+    return sendSuccess(
+      res,
+      { items: mapped, total, page: pagination.page, limit: pagination.limit, pagination },
       200,
       pagination,
     );
@@ -9329,11 +9630,13 @@ router.get(
     const where: Prisma.InvestmentDailyScheduleWhereInput =
       filterStatus === 'FAILED'
         ? { status: 'FAILED' }
-        : filterStatus === 'PENDING'
-          ? { status: 'PENDING' }
-          : {
-              OR: [{ status: 'FAILED' }, { status: 'PENDING', scheduledDate: { lte: now } }],
-            };
+        : filterStatus === 'DUE'
+          ? { status: 'PENDING', scheduledDate: { lte: now } }
+          : filterStatus === 'PENDING'
+            ? { status: 'PENDING' }
+            : {
+                OR: [{ status: 'FAILED' }, { status: 'PENDING', scheduledDate: { lte: now } }],
+              };
     if (pq.q) {
       where.investment = {
         is: {
@@ -9386,6 +9689,10 @@ router.post(
       triggeredById: req.userId!,
       processMaturities: () => processDueInvestmentMaturities(),
     });
+    const skippedCount = Math.max(
+      0,
+      summary.processedCount - summary.settledCount - summary.failedCount,
+    );
     const meta = getRequestMeta(req);
     await recordAudit({
       adminId: req.userId,
@@ -9393,10 +9700,10 @@ router.post(
       action: AuditAction.YIELD_SCHEDULER_RUN,
       targetType: 'YIELD_SCHEDULER',
       targetId: summary.runUid || 'YIELD_SWEEP',
-      newValue: summary,
+      newValue: { ...summary, skippedCount },
       ...meta,
     });
-    return sendSuccess(res, summary);
+    return sendSuccess(res, { ...summary, skippedCount });
   }),
 );
 
@@ -9408,7 +9715,7 @@ router.post(
     const scheduleId = String(req.params.id);
     const existing = await prisma.investmentDailySchedule.findUnique({
       where: { id: scheduleId },
-      include: { investment: { select: { yieldSchedule: true } } },
+      include: { investment: { select: { investmentUid: true, yieldSchedule: true } } },
     });
     if (!existing) {
       return sendError(res, 'SCHEDULE_NOT_FOUND', 'Daily schedule entry not found.', 404);
@@ -9429,6 +9736,21 @@ router.post(
     }
     const cb = getYieldEngineCallbacks();
     const result = await settleScheduleItemInternal(prisma, scheduleId, cb);
+    const meta = getRequestMeta(req);
+    await recordAudit({
+      adminId: req.userId,
+      actorRole: req.user.role,
+      action: AuditAction.YIELD_SCHEDULER_RUN,
+      targetType: 'YIELD_SCHEDULE',
+      targetId: result.investmentUid || scheduleId,
+      newValue: {
+        scheduleId,
+        settled: result.settled,
+        alreadySettled: Boolean(result.alreadySettled),
+        amount: result.amount.toFixed(2),
+      },
+      ...meta,
+    });
     return sendSuccess(res, {
       settled: result.settled,
       alreadySettled: Boolean(result.alreadySettled),
@@ -9444,19 +9766,64 @@ router.get(
   requireAdmin,
   asyncHandler(async (req, res) => {
     const uidOrId = String(req.params.id);
-    const inv = await prisma.investment.findFirst({
-      where: { OR: [{ investmentUid: uidOrId }, { id: uidOrId }] },
-      include: {
-        user: { select: { publicUid: true, name: true, email: true } },
-        plan: { select: { code: true, name: true, durationDays: true, totalReturnRate: true } },
-        dailySchedules: { orderBy: { dayNumber: 'asc' } },
-        interestRecords: { orderBy: { creditedAt: 'desc' } },
-      },
+    const rawQuery = req.query as Record<string, unknown>;
+    const detail = await buildCompleteInvestmentScheduleView(prisma, uidOrId, {
+      status: rawQuery.status ? String(rawQuery.status) : undefined,
+      dateFrom: rawQuery.dateFrom ? String(rawQuery.dateFrom) : undefined,
+      dateTo: rawQuery.dateTo ? String(rawQuery.dateTo) : undefined,
     });
-    if (!inv) {
+    if (!detail) {
       return sendError(res, 'INVESTMENT_NOT_FOUND', 'Investment not found.', 404);
     }
-    return sendSuccess(res, inv);
+
+    if (String(rawQuery.export || '').toLowerCase() === 'pdf') {
+      const pdf = await generateNavrixPdfBuffer({
+        title: `Complete Yield Schedule — ${detail.investmentUid}`,
+        subtitle: `${detail.overview.planName} · ${detail.overview.durationDays} Days · ${detail.overview.totalReturnRate}% Target`,
+        reportType: 'INVESTMENT_SCHEDULE',
+        generatedBy: `${req.user.name} (${req.user.publicUid})`,
+        scopeLabel: `${detail.user.name} (${detail.user.publicUid}) · ${detail.completeSchedule.length} entries`,
+        appliedFilters: rawQuery.status ? [`Status=${String(rawQuery.status)}`] : [],
+        totalMatchedRecords: detail.completeSchedule.length,
+        rows: detail.completeSchedule,
+        filenamePrefix: `navrix-schedule-${detail.investmentUid}`,
+        columns: [
+          {
+            header: 'Cal / Elig Day',
+            width: 65,
+            value: (r) => `D${r.calendarDayNumber ?? '—'} / E${r.eligibleDayNumber ?? '—'}`,
+          },
+          {
+            header: 'Date & Weekday',
+            width: 95,
+            value: (r) => `${r.scheduledDate.slice(0, 10)} (${r.dayOfWeek.slice(0, 3)})`,
+          },
+          {
+            header: 'Scheduled',
+            width: 70,
+            align: 'right',
+            value: (r) => formatPdfAmount(r.scheduledYieldAmount, 'USDT'),
+          },
+          {
+            header: 'Credited',
+            width: 70,
+            align: 'right',
+            value: (r) => formatPdfAmount(r.actualCreditedAmount, 'USDT'),
+          },
+          {
+            header: 'Cumulative',
+            width: 75,
+            align: 'right',
+            value: (r) => formatPdfAmount(r.cumulativeSettledEarnings, 'USDT'),
+          },
+          { header: 'Status', width: 75, value: (r) => r.status },
+          { header: 'Ref / Notes', width: 95, value: (r) => r.ledgerRef || r.notes || '—' },
+        ],
+      });
+      return sendPdfResponse(res, pdf, `navrix-schedule-${detail.investmentUid}`);
+    }
+
+    return sendSuccess(res, detail);
   }),
 );
 

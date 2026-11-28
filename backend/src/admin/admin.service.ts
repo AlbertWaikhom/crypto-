@@ -1,4 +1,4 @@
-import { HttpStatus, Injectable } from '@nestjs/common';
+import { HttpStatus, Injectable, NotFoundException } from '@nestjs/common';
 import {
   DepositStatus,
   InterestCalculationModel,
@@ -45,7 +45,11 @@ import {
   resolveAndValidatePlanAssetNetwork,
   VaultValidationError,
 } from '../common/investment-overview';
-import { seedScheduleRowsForInvestment } from '../common/yield-engine';
+import {
+  buildCompleteInvestmentScheduleView,
+  getAdminAutomatedYieldOverview,
+  seedScheduleRowsForInvestment,
+} from '../common/yield-engine';
 import { invalidateUserPortfolioCache } from '../common/portfolio-analytics';
 import {
   formatPdfAmount,
@@ -903,6 +907,24 @@ export class AdminService {
 
   async getYieldPlanOverview(rawQuery: Record<string, unknown> = {}) {
     return getAdminYieldPlanOverview(this.prisma, rawQuery);
+  }
+
+  async getAutomatedYieldOverview() {
+    return getAdminAutomatedYieldOverview(this.prisma);
+  }
+
+  async getInvestmentCompleteSchedule(
+    uidOrId: string,
+    query: { status?: string; dateFrom?: string; dateTo?: string } = {},
+  ) {
+    const detail = await buildCompleteInvestmentScheduleView(this.prisma, uidOrId, query);
+    if (!detail) {
+      throw new NotFoundException({
+        code: 'INVESTMENT_NOT_FOUND',
+        message: 'Investment not found.',
+      });
+    }
+    return detail;
   }
 
   async listInvestments(rawQuery: Record<string, unknown> = {}, res?: Response) {
