@@ -36,6 +36,7 @@ import {
   generateNavrixPdfBuffer,
   sendPdfResponse,
 } from '../common/pdf-export';
+import { getUserInvestmentPortfolioSummary } from '../common/yield-engine';
 
 export class AllocateVaultDto {
   @ApiProperty({ example: 'NAVRIX-CORE-30D' })
@@ -180,6 +181,10 @@ export class InvestmentsService {
     if (pq.status && Object.values(InvestmentStatus).includes(pq.status as InvestmentStatus)) {
       where.status = pq.status as InvestmentStatus;
     }
+    const startRange = buildDateRangeFilter(pq.dateFrom, pq.dateTo);
+    if (startRange) {
+      where.startDate = startRange;
+    }
     if (pq.q) {
       where.OR = [
         { investmentUid: { contains: pq.q } },
@@ -270,6 +275,9 @@ export class InvestmentsService {
         interestRecords: {
           orderBy: { creditedAt: 'desc' },
         },
+        dailySchedules: {
+          orderBy: { dayNumber: 'asc' },
+        },
       },
     });
 
@@ -281,7 +289,93 @@ export class InvestmentsService {
       );
     }
 
-    return inv;
+    const transactions = await this.prisma.ledgerEntry.findMany({
+      where: {
+        userId,
+        OR: [
+          { referenceId: inv.investmentUid },
+          ...(inv.deposit?.depositUid ? [{ referenceId: inv.deposit.depositUid }] : []),
+        ],
+      },
+      orderBy: { createdAt: 'desc' },
+      take: 40,
+      select: {
+        ledgerUid: true,
+        transactionType: true,
+        direction: true,
+        amount: true,
+        asset: true,
+        balanceAfter: true,
+        description: true,
+        createdAt: true,
+      },
+    });
+
+    return { ...inv, transactions };
+  }
+
+  async downloadStatementPdf(userId: string, uidOrId: string, res: Response) {
+    const inv = await this.prisma.investment.findFirst({
+      where: {
+        userId,
+        OR: [{ investmentUid: uidOrId }, { id: uidOrId }],
+      },
+      include: {
+        plan: true,
+        dailySchedules: { orderBy: { dayNumber: 'asc' } },
+      },
+    });
+    if (!inv) {
+      throw new AppException(
+        'INVESTMENT_NOT_FOUND',
+        'Investment record was not found.',
+        HttpStatus.NOT_FOUND,
+      );
+    }
+    const rows = inv.dailySchedules || [];
+    const pdf = await generateNavrixPdfBuffer({
+      title: `Investment Statement — ${inv.investmentUid}`,
+      subtitle: `${inv.plan?.name || (inv.termsSnapshot as any)?.name || 'Investment Plan'} · Principal ${formatPdfAmount(inv.principalAmount, inv.asset || 'USDT')}`,
+      reportType: 'INVESTMENT_POSITION_STATEMENT',
+      scopeLabel: `Status: ${inv.status} · Return Target: ${Number(inv.totalReturnRate || inv.interestRate || 0).toFixed(2)}%`,
+      appliedFilters: [`Investment=${inv.investmentUid}`],
+      totalMatchedRecords: rows.length,
+      rows,
+      filenamePrefix: `navrix-statement-${inv.investmentUid}`,
+      columns: [
+        { header: 'Day', width: 45, value: (r) => `Day ${r.dayNumber}` },
+        {
+          header: 'Scheduled Date',
+          width: 115,
+          value: (r) => formatPdfTimestampUtc(r.scheduledDate),
+        },
+        { header: 'Entry Type', width: 130, value: (r) => r.entryType },
+        {
+          header: 'Rate',
+          width: 70,
+          align: 'right',
+          value: (r) => `${Number(r.scheduledRate).toFixed(2)}%`,
+        },
+        {
+          header: 'Scheduled Yield',
+          width: 105,
+          align: 'right',
+          value: (r) =>
+            `${Number(r.scheduledAmount) >= 0 ? '+' : ''}${formatPdfAmount(r.scheduledAmount, 'USDT')}`,
+        },
+        { header: 'Status', width: 85, value: (r) => r.status },
+        { header: 'Settled At', width: 120, value: (r) => formatPdfTimestampUtc(r.settledAt) },
+      ],
+    });
+    sendPdfResponse(res, pdf, `navrix-statement-${inv.investmentUid}`);
+    return { __rawStream: true };
+  }
+
+  async getPortfolioSummary(
+    userId: string,
+    opts?: { range?: string; dateFrom?: string; dateTo?: string },
+  ) {
+    return getUserInvestmentPortfolioSummary(this.prisma, userId, opts);
   }
 
   async listUserInterestHistory(
@@ -411,6 +505,19 @@ export class InvestmentsController {
     return this.investmentsService.allocateFromWalletBalance(user.id, dto);
   }
 
+  @Get('portfolio-summary')
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard)
+  @ApiOperation({ summary: 'Get user investment portfolio summary & trajectory series' })
+  async getPortfolioSummary(@CurrentUser() user: AuthenticatedUser, @Req() req: Request) {
+    const q = req.query as Record<string, unknown>;
+    return this.investmentsService.getPortfolioSummary(user.id, {
+      range: q?.range ? String(q.range) : undefined,
+      dateFrom: q?.dateFrom ? String(q.dateFrom) : undefined,
+      dateTo: q?.dateTo ? String(q.dateTo) : undefined,
+    });
+  }
+
   @Get('interest-history')
   @ApiBearerAuth()
   @UseGuards(JwtAuthGuard)
@@ -443,6 +550,18 @@ export class InvestmentsController {
       req.query as Record<string, unknown>,
       res,
     );
+  }
+
+  @Get(':id/statement')
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard)
+  @ApiOperation({ summary: 'Download PDF statement for an investment position' })
+  async downloadStatement(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id') id: string,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    return this.investmentsService.downloadStatementPdf(user.id, id, res);
   }
 
   @Get(':id')

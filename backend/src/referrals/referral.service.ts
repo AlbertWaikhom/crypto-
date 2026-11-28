@@ -380,26 +380,37 @@ export async function getUserReferralOverview(
     });
   }
 
-  // Fetch commissions earned by this user from each downline user
-  const commissionsEarned = await prisma.referralCommission.findMany({
-    where: { referrerId: userId, status: 'CREDITED' },
-    select: {
-      id: true,
-      commissionUid: true,
-      investorId: true,
-      investmentId: true,
-      level: true,
-      ratePercent: true,
-      investmentAmount: true,
-      commissionAmount: true,
-      asset: true,
-      status: true,
-      createdAt: true,
-      investor: { select: { publicUid: true, name: true } },
-      investment: { select: { investmentUid: true } },
-    },
-    orderBy: { createdAt: 'desc' },
-  });
+  // Fetch commissions earned (including pending) + current user's withdrawable profit balance
+  const [commissionsAll, userWallet] = await Promise.all([
+    prisma.referralCommission.findMany({
+      where: { referrerId: userId },
+      select: {
+        id: true,
+        commissionUid: true,
+        investorId: true,
+        investmentId: true,
+        level: true,
+        ratePercent: true,
+        investmentAmount: true,
+        commissionAmount: true,
+        asset: true,
+        status: true,
+        createdAt: true,
+        investor: { select: { publicUid: true, name: true } },
+        investment: { select: { investmentUid: true } },
+      },
+      orderBy: { createdAt: 'desc' },
+    }),
+    prisma.wallet.findUnique({
+      where: { userId_asset: { userId, asset: 'USDT' } },
+      select: { availableBalance: true, availableProfit: true },
+    }),
+  ]);
+
+  const commissionsEarned = commissionsAll.filter((c) => c.status === 'CREDITED');
+  const pendingEarnedUsdt = commissionsAll
+    .filter((c) => c.status === 'PENDING')
+    .reduce((acc, c) => acc.plus(c.commissionAmount), new Prisma.Decimal(0));
 
   const commissionsByLevelMap = new Map<number, Prisma.Decimal>();
   const commissionByInvestorMap = new Map<string, Prisma.Decimal>();
@@ -414,6 +425,21 @@ export async function getUserReferralOverview(
 
     totalEarnedUsdt = totalEarnedUsdt.plus(comm.commissionAmount);
   }
+
+  let activeReferralsCount = 0;
+  for (const [, stats] of userInvestmentMap.entries()) {
+    if (stats.activeCount > 0 || stats.totalInvested.gt(0)) {
+      activeReferralsCount += 1;
+    }
+  }
+  const zero = new Prisma.Decimal(0);
+  const availWallet = userWallet
+    ? Prisma.Decimal.min(
+        Prisma.Decimal.max(zero, userWallet.availableBalance),
+        Prisma.Decimal.max(zero, userWallet.availableProfit),
+      )
+    : zero;
+  const availableCommissionUsdt = Prisma.Decimal.min(availWallet, totalEarnedUsdt);
 
   // Build Level Breakdown (1 to 10)
   const breakdown: ReferralLevelBreakdown[] = [];
@@ -503,10 +529,13 @@ export async function getUserReferralOverview(
     referralCode: code,
     referralLink,
     totalReferrals,
+    activeReferralsCount,
     directReferrals: levelUsers.get(1)?.length || 0,
     networkReferrals: Math.max(0, totalReferrals - (levelUsers.get(1)?.length || 0)),
     activeLevelsCount,
     totalEarnedUsdt: totalEarnedUsdt.toFixed(2),
+    pendingEarnedUsdt: pendingEarnedUsdt.toFixed(2),
+    availableCommissionUsdt: availableCommissionUsdt.toFixed(2),
     totalNetworkVolumeUsdt: totalNetworkVolume.toFixed(2),
     breakdown,
     hierarchy,

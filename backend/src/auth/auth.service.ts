@@ -3,11 +3,12 @@ import { JwtService } from '@nestjs/jwt';
 import * as bcrypt from 'bcryptjs';
 import * as crypto from 'crypto';
 import { nextReadableUid, Prisma, UserRole, UserStatus } from '@navrix/database';
-import { AuditAction, isAdminRole, PublicUserDto } from '@navrix/types';
+import { AuditAction, isAdminRole, NotificationEventType, PublicUserDto } from '@navrix/types';
 import { passwordPolicySchema } from '@navrix/validation';
 import { PrismaService } from '../common/prisma.service';
 import { AppException } from '../common/errors/app.exception';
 import { getPendingDeletionStatus } from '../common/account-deletion';
+import { applySecurePasswordChange } from '../common/account-settings';
 import { AuditService } from '../audit/audit.service';
 import {
   ChangePasswordDto,
@@ -691,34 +692,60 @@ export class AuthService {
     return { emailVerified: true };
   }
 
-  async changePassword(userId: string, dto: ChangePasswordDto) {
-    const pwdCheck = passwordPolicySchema.safeParse(dto.newPassword);
-    if (!pwdCheck.success) {
-      throw new AppException(
-        'WEAK_PASSWORD',
-        pwdCheck.error.issues[0]?.message || 'Password does not meet security policy.',
-        HttpStatus.BAD_REQUEST,
-      );
-    }
+  async changePassword(
+    userId: string,
+    dto: ChangePasswordDto,
+    meta: RequestContextMeta & { keepRefreshTokenRaw?: string; actorRole?: string } = {},
+  ) {
+    const keepRefreshTokenHash = meta.keepRefreshTokenRaw
+      ? this.hashToken(meta.keepRefreshTokenRaw)
+      : null;
 
-    const user = await this.prisma.user.findUniqueOrThrow({ where: { id: userId } });
-    if (user.passwordHash) {
-      const ok = await bcrypt.compare(dto.currentPassword, user.passwordHash);
-      if (!ok) {
-        throw new AppException(
-          'INVALID_CURRENT_PASSWORD',
-          'Current password is incorrect.',
-          HttpStatus.BAD_REQUEST,
-        );
-      }
-    }
-
-    const passwordHash = await bcrypt.hash(dto.newPassword, 12);
-    await this.prisma.user.update({
-      where: { id: userId },
-      data: { passwordHash },
+    const outcome = await applySecurePasswordChange({
+      prisma: this.prisma,
+      userId,
+      currentPassword: dto.currentPassword,
+      newPassword: dto.newPassword,
+      confirmNewPassword: dto.confirmNewPassword,
+      keepRefreshTokenHash,
     });
-    return { passwordChanged: true };
+
+    if (!outcome.ok) {
+      throw new AppException(outcome.code, outcome.message, outcome.status);
+    }
+
+    await this.auditService.record({
+      adminId: null,
+      actorRole: meta.actorRole || 'USER',
+      action: AuditAction.USER_PASSWORD_CHANGED,
+      targetType: 'USER',
+      targetId: outcome.publicUid,
+      oldValue: { hadPassword: outcome.hadExistingPassword },
+      newValue: {
+        passwordUpdated: true,
+        revokedOtherSessions: outcome.revokedOtherSessions,
+      },
+      ipAddress: meta.ipAddress,
+      userAgent: meta.userAgent,
+      requestId: meta.requestId,
+    });
+
+    await this.prisma.notification.create({
+      data: {
+        userId,
+        eventType: NotificationEventType.PASSWORD_CHANGED,
+        title: 'Account Password Changed',
+        message:
+          outcome.revokedOtherSessions > 0
+            ? `Your account password was updated and ${outcome.revokedOtherSessions} other active session(s) were signed out.`
+            : 'Your account password was updated successfully.',
+      },
+    });
+
+    return {
+      passwordChanged: true,
+      revokedOtherSessions: outcome.revokedOtherSessions,
+    };
   }
 
   async listSessions(userId: string) {

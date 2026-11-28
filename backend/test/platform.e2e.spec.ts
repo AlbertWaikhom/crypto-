@@ -901,6 +901,49 @@ describe('NAVRIX Live MySQL End-to-End API & Financial Transaction Suite', () =>
     expect(b64Dep.body.data.hasScreenshot).toBe(true);
   }, 60_000);
 
+  it('12b. Portfolio summary range filters, investment transactions detail, and single-investment PDF statement authorization', async () => {
+    const summaryRes = await request(app.getHttpServer())
+      .get('/api/v1/investments/portfolio-summary?range=30d')
+      .set('Authorization', `Bearer ${aliceToken}`)
+      .expect(200);
+    expect(summaryRes.body.data).toHaveProperty('investedCapital');
+    expect(summaryRes.body.data).toHaveProperty('performanceSeries');
+    expect(Array.isArray(summaryRes.body.data.performanceSeries)).toBe(true);
+
+    const listRes = await request(app.getHttpServer())
+      .get(`/api/v1/investments?paginated=1&q=${encodeURIComponent(activeInvestmentUid)}`)
+      .set('Authorization', `Bearer ${aliceToken}`)
+      .expect(200);
+    expect(Array.isArray(listRes.body.data.items)).toBe(true);
+
+    const detailRes = await request(app.getHttpServer())
+      .get(`/api/v1/investments/${activeInvestmentUid}`)
+      .set('Authorization', `Bearer ${aliceToken}`)
+      .expect(200);
+    expect(detailRes.body.data.investmentUid).toBe(activeInvestmentUid);
+    expect(Array.isArray(detailRes.body.data.transactions)).toBe(true);
+
+    // Non-owner cannot download another investor's investment statement PDF
+    await request(app.getHttpServer())
+      .get(`/api/v1/investments/${activeInvestmentUid}/statement`)
+      .set('Authorization', `Bearer ${bobToken}`)
+      .expect(404);
+
+    // Owner receives valid PDF buffer
+    const pdfRes = await request(app.getHttpServer())
+      .get(`/api/v1/investments/${activeInvestmentUid}/statement`)
+      .set('Authorization', `Bearer ${aliceToken}`)
+      .buffer(true)
+      .parse((res, cb) => {
+        const chunks: Buffer[] = [];
+        res.on('data', (c) => chunks.push(c));
+        res.on('end', () => cb(null, Buffer.concat(chunks)));
+      })
+      .expect(200);
+    expect(pdfRes.headers['content-type']).toContain('application/pdf');
+    expect((pdfRes.body as Buffer).subarray(0, 5).toString('ascii')).toBe('%PDF-');
+  }, 30_000);
+
   it('13. User Deletion Request (24h Window), Login Interception, Recovery Session Lockout, Account Restore & Admin View-Only Restrictions (Scenarios A, B, D, F)', async () => {
     // Scenario A: Live financial summary + password/acknowledgment guards
     const summary = await request(app.getHttpServer())
@@ -1393,5 +1436,159 @@ describe('NAVRIX Live MySQL End-to-End API & Financial Transaction Suite', () =>
     expect(afterFailSum.body.data.pendingWithdrawals).toBe('0.00');
 
     await prisma.idempotencyRecord.deleteMany({ where: { userId: danaDb.id } });
+  }, 60_000);
+
+  it('18. Profile & Security Consolidation: Personal Info Update, Avatar Upload/Serve/Delete, Preferences Persistence, and Secure Password Rotation', async () => {
+    const eveEmail = `e2e.eve.${runHex}@navrix.local`;
+    const initialPass = 'NavrixUser2026!';
+    const nextPass = 'NavrixNewPass2027!';
+
+    await request(app.getHttpServer())
+      .post('/api/v1/auth/register')
+      .send({
+        name: 'Eve Security Tester',
+        email: eveEmail,
+        password: initialPass,
+        acceptTerms: true,
+      })
+      .expect(201);
+    const eveDb = await prisma.user.findUniqueOrThrow({ where: { email: eveEmail } });
+    extraCleanupUserIds.push(eveDb.id);
+    extraCleanupAuditIds.push(eveDb.publicUid);
+
+    await prisma.user.update({
+      where: { id: eveDb.id },
+      data: { emailVerified: true },
+    });
+
+    // Two logins so we can confirm other active sessions get revoked on password change
+    const login1 = await request(app.getHttpServer())
+      .post('/api/v1/auth/login')
+      .send({ email: eveEmail, password: initialPass })
+      .expect(200);
+    const login2 = await request(app.getHttpServer())
+      .post('/api/v1/auth/login')
+      .send({ email: eveEmail, password: initialPass })
+      .expect(200);
+    const eveToken = login1.body.data.accessToken as string;
+    const setCookieHeader = login1.headers['set-cookie'];
+    void login2;
+
+    // 1. Update personal info (name, phone, country) without compliance validation
+    const patchRes = await request(app.getHttpServer())
+      .patch('/api/v1/users/me')
+      .set('Authorization', `Bearer ${eveToken}`)
+      .send({
+        name: 'Eve Mercer Updated',
+        phone: '+1 415 555 0199',
+        country: 'United States',
+      })
+      .expect(200);
+    expect(patchRes.body.data.name).toBe('Eve Mercer Updated');
+    expect(patchRes.body.data.country).toBe('United States');
+
+    // 2. Upload valid avatar (base64 PNG) & verify binary fetch + cleanup delete
+    await request(app.getHttpServer())
+      .post('/api/v1/users/me/avatar')
+      .set('Authorization', `Bearer ${eveToken}`)
+      .send({ imageBase64: 'data:text/plain;base64,aGVsbG8=' })
+      .expect(400);
+
+    const pngB64 =
+      'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+    const upAvatar = await request(app.getHttpServer())
+      .post('/api/v1/users/me/avatar')
+      .set('Authorization', `Bearer ${eveToken}`)
+      .send({ imageBase64: pngB64 })
+      .expect(201);
+    const avatarUrl = upAvatar.body.data.avatarUrl as string;
+    expect(avatarUrl).toMatch(/^\/api\/v1\/users\/avatars\/[a-z0-9-]+\.png$/i);
+
+    await request(app.getHttpServer()).get(avatarUrl).expect(200);
+
+    const delAvatar = await request(app.getHttpServer())
+      .delete('/api/v1/users/me/avatar')
+      .set('Authorization', `Bearer ${eveToken}`)
+      .expect(200);
+    expect(delAvatar.body.data.avatarUrl).toBeNull();
+
+    // 3. Persist Account Preferences
+    const prefRes = await request(app.getHttpServer())
+      .patch('/api/v1/users/me/preferences')
+      .set('Authorization', `Bearer ${eveToken}`)
+      .send({
+        preferredLanguage: 'en-GB',
+        timezone: 'Asia/Singapore',
+        emailNotificationsEnabled: false,
+        investmentNotificationsEnabled: true,
+      })
+      .expect(200);
+    expect(prefRes.body.data.preferredLanguage).toBe('en-GB');
+    expect(prefRes.body.data.timezone).toBe('Asia/Singapore');
+    expect(prefRes.body.data.emailNotificationsEnabled).toBe(false);
+
+    // 4. Password & Security enforcement
+    await request(app.getHttpServer())
+      .post('/api/v1/auth/change-password')
+      .set('Authorization', `Bearer ${eveToken}`)
+      .send({
+        currentPassword: 'WrongPassword99!',
+        newPassword: nextPass,
+        confirmNewPassword: nextPass,
+      })
+      .expect(400);
+
+    await request(app.getHttpServer())
+      .post('/api/v1/auth/change-password')
+      .set('Authorization', `Bearer ${eveToken}`)
+      .send({
+        currentPassword: initialPass,
+        newPassword: initialPass,
+        confirmNewPassword: initialPass,
+      })
+      .expect(400);
+
+    await request(app.getHttpServer())
+      .post('/api/v1/auth/change-password')
+      .set('Authorization', `Bearer ${eveToken}`)
+      .send({
+        currentPassword: initialPass,
+        newPassword: nextPass,
+        confirmNewPassword: 'MismatchPassword99!',
+      })
+      .expect(400);
+
+    const reqChange = request(app.getHttpServer())
+      .post('/api/v1/auth/change-password')
+      .set('Authorization', `Bearer ${eveToken}`);
+    if (setCookieHeader) {
+      reqChange.set('Cookie', setCookieHeader);
+    }
+    const chgOk = await reqChange
+      .send({
+        currentPassword: initialPass,
+        newPassword: nextPass,
+        confirmNewPassword: nextPass,
+      })
+      .expect(200);
+    expect(chgOk.body.data.passwordChanged).toBe(true);
+    expect(chgOk.body.data.revokedOtherSessions).toBeGreaterThanOrEqual(1);
+
+    // Old password rejected, new password succeeds, audit log created without plaintext password
+    await request(app.getHttpServer())
+      .post('/api/v1/auth/login')
+      .send({ email: eveEmail, password: initialPass })
+      .expect(401);
+
+    await request(app.getHttpServer())
+      .post('/api/v1/auth/login')
+      .send({ email: eveEmail, password: nextPass })
+      .expect(200);
+
+    const pwdAudit = await prisma.auditLog.findFirst({
+      where: { targetId: eveDb.publicUid, action: 'USER_PASSWORD_CHANGED' },
+    });
+    expect(pwdAudit).not.toBeNull();
+    expect(JSON.stringify(pwdAudit?.newValue || {})).not.toContain(nextPass);
   }, 60_000);
 });

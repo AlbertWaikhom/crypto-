@@ -43,7 +43,6 @@ const AccountStatementsPage = React.lazy(() => import('./app/(portal)/statements
 const MarketOverviewPage = React.lazy(() => import('./app/(portal)/markets/markets'));
 const NotificationsPage = React.lazy(() => import('./app/(portal)/notifications/notifications'));
 const ProfilePage = React.lazy(() => import('./app/(portal)/profile/profile'));
-const SecurityPage = React.lazy(() => import('./app/(portal)/security/security'));
 const ReferralsPage = React.lazy(() => import('./app/(portal)/referrals/referrals'));
 
 // Route-level code-split Admin Console Pages
@@ -231,14 +230,7 @@ export default function App() {
             </PortalLayout>
           }
         />
-        <Route
-          path="/profile"
-          element={
-            <PortalLayout>
-              <ProfilePage />
-            </PortalLayout>
-          }
-        />
+        <Route path="/profile" element={<Navigate to="/settings?tab=profile" replace />} />
         <Route
           path="/settings"
           element={
@@ -247,14 +239,7 @@ export default function App() {
             </PortalLayout>
           }
         />
-        <Route
-          path="/security"
-          element={
-            <PortalLayout>
-              <SecurityPage />
-            </PortalLayout>
-          }
-        />
+        <Route path="/security" element={<Navigate to="/settings?tab=profile" replace />} />
         <Route
           path="/referrals"
           element={

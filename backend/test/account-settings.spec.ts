@@ -1,0 +1,101 @@
+import * as fsPromises from 'fs/promises';
+import * as os from 'os';
+import * as path from 'path';
+import { afterAll, describe, expect, it } from 'vitest';
+import {
+  checkPasswordChangeRateLimit,
+  clearPasswordChangeRateLimitForTests,
+  deleteLocalAvatarIfOwned,
+  detectAvatarMagicBytes,
+  normalizePreferencesInput,
+  normalizeProfileUpdateInput,
+  resolveSafeAvatarReadPath,
+  saveUserAvatarBuffer,
+} from '../src/common/account-settings';
+
+const TINY_PNG_BYTES = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+  'base64',
+);
+
+describe('NAVRIX Account Settings, Avatar & Password Security Helpers', () => {
+  const tempDirs: string[] = [];
+
+  afterAll(async () => {
+    for (const d of tempDirs) {
+      await fsPromises.rm(d, { recursive: true, force: true }).catch(() => undefined);
+    }
+  });
+
+  it('validates image magic bytes and stores/deletes profile avatars safely without path traversal', async () => {
+    expect(detectAvatarMagicBytes(TINY_PNG_BYTES)).toBe('image/png');
+    expect(detectAvatarMagicBytes(Buffer.from('<svg>xss</svg>'))).toBeNull();
+
+    const dir = await fsPromises.mkdtemp(path.join(os.tmpdir(), 'navrix-avatars-'));
+    tempDirs.push(dir);
+
+    const saved = await saveUserAvatarBuffer(TINY_PNG_BYTES, dir);
+    expect(saved.mimeType).toBe('image/png');
+    expect(saved.avatarUrl).toMatch(/^\/api\/v1\/users\/avatars\/[a-z0-9-]+\.png$/i);
+
+    const safePath = resolveSafeAvatarReadPath(saved.storageKey, dir);
+    expect(safePath).not.toBeNull();
+    expect(safePath?.mimeType).toBe('image/png');
+
+    // Reject path traversal
+    expect(resolveSafeAvatarReadPath('../../etc/passwd', dir)).toBeNull();
+    expect(resolveSafeAvatarReadPath('malicious.exe', dir)).toBeNull();
+
+    // Remove deletes owned local avatar safely
+    await deleteLocalAvatarIfOwned(saved.avatarUrl, dir);
+    await expect(fsPromises.stat(path.join(dir, saved.storageKey))).rejects.toThrow();
+
+    // Reject invalid binary format
+    await expect(saveUserAvatarBuffer(Buffer.from('not-an-image-12345'), dir)).rejects.toThrow();
+  });
+
+  it('enforces password change rate limits cleanly per user', () => {
+    const uid = 'pwd-rate-user';
+    clearPasswordChangeRateLimitForTests(uid);
+    for (let i = 0; i < 6; i++) {
+      expect(checkPasswordChangeRateLimit(uid).allowed).toBe(true);
+    }
+    const blocked = checkPasswordChangeRateLimit(uid);
+    expect(blocked.allowed).toBe(false);
+    expect(blocked.retryAfterSeconds).toBeGreaterThan(0);
+    clearPasswordChangeRateLimitForTests(uid);
+  });
+
+  it('validates personal profile updates and account preferences strictly', () => {
+    const okProfile = normalizeProfileUpdateInput({
+      name: 'Alice Mercer',
+      phone: '+1 (415) 768-3290',
+      country: 'United States',
+    });
+    expect(okProfile.ok).toBe(true);
+    if (okProfile.ok) {
+      expect(okProfile.data.country).toBe('United States');
+    }
+
+    const badName = normalizeProfileUpdateInput({ name: 'A' });
+    expect(badName.ok).toBe(false);
+
+    const badPhone = normalizeProfileUpdateInput({ phone: 'abc@@invalid!!' });
+    expect(badPhone.ok).toBe(false);
+
+    const okPrefs = normalizePreferencesInput({
+      preferredLanguage: 'en-US',
+      timezone: 'America/Los_Angeles',
+      emailNotificationsEnabled: false,
+      investmentNotificationsEnabled: true,
+    });
+    expect(okPrefs.ok).toBe(true);
+    if (okPrefs.ok) {
+      expect(okPrefs.data.timezone).toBe('America/Los_Angeles');
+      expect(okPrefs.data.emailNotificationsEnabled).toBe(false);
+    }
+
+    const badTz = normalizePreferencesInput({ timezone: 'Mars/Olympus_Mons' });
+    expect(badTz.ok).toBe(false);
+  });
+});

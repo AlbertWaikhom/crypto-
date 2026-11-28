@@ -11,7 +11,6 @@ import {
   Menu,
   Search,
   Settings,
-  ShieldCheck,
   TrendingUp,
   User,
   X,
@@ -83,16 +82,14 @@ function resolvePortalTitle(pathname) {
       subtitle: 'Yield allocations, maturity releases & account updates',
     };
   }
-  if (pathname.startsWith('/profile') || pathname.startsWith('/settings')) {
+  if (
+    pathname.startsWith('/profile') ||
+    pathname.startsWith('/settings') ||
+    pathname.startsWith('/security')
+  ) {
     return {
-      title: 'Settings',
-      subtitle: 'Account details, payout wallet and preferences',
-    };
-  }
-  if (pathname.startsWith('/security')) {
-    return {
-      title: 'Security',
-      subtitle: 'Two-factor protection, password & active sessions',
+      title: 'Account Settings',
+      subtitle: 'Manage your personal information, preferences & password',
     };
   }
   return {
@@ -312,7 +309,17 @@ export function PortalHeader({ pathname, unreadCount, user, onOpenMobileNav, onS
             aria-expanded={accountMenuOpen}
             aria-label="Open account menu"
           >
-            <span className={styles.headerAvatar}>{initials}</span>
+            <span className={cn(styles.headerAvatar, 'overflow-hidden')}>
+              {user?.avatarUrl ? (
+                <img
+                  src={user.avatarUrl}
+                  alt={user.name || 'User avatar'}
+                  className="h-full w-full object-cover"
+                />
+              ) : (
+                initials
+              )}
+            </span>
             <span className="hidden xl:flex flex-col items-start text-left">
               <span className="text-xs font-semibold text-slate-100 leading-tight max-w-[110px] truncate">
                 {user?.name || 'Investor'}
@@ -347,14 +354,6 @@ export function PortalHeader({ pathname, unreadCount, user, onOpenMobileNav, onS
                 >
                   <Settings className="h-3.5 w-3.5 text-slate-400" />
                   <span>Account Settings</span>
-                </Link>
-                <Link
-                  href="/security"
-                  onClick={() => setAccountMenuOpen(false)}
-                  className={styles.dropdownItem}
-                >
-                  <ShieldCheck className="h-3.5 w-3.5 text-slate-400" />
-                  <span>Security &amp; Sessions</span>
                 </Link>
                 <Link
                   href="/statements"

@@ -171,8 +171,16 @@ export class AuthController {
   @ApiBearerAuth()
   @UseGuards(JwtAuthGuard)
   @ApiOperation({ summary: 'Change authenticated user password' })
-  async changePassword(@CurrentUser() user: AuthenticatedUser, @Body() dto: ChangePasswordDto) {
-    return this.authService.changePassword(user.id, dto);
+  async changePassword(
+    @CurrentUser() user: AuthenticatedUser,
+    @Body() dto: ChangePasswordDto,
+    @Req() req: Request,
+  ) {
+    return this.authService.changePassword(user.id, dto, {
+      ...this.extractMeta(req),
+      actorRole: user.role,
+      keepRefreshTokenRaw: (req.cookies as any)?.navrix_refresh_token,
+    });
   }
 
   @Get('sessions')

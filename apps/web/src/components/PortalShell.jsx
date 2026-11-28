@@ -19,7 +19,6 @@ import {
   PanelLeftOpen,
   Settings,
   Share2,
-  ShieldCheck,
   TrendingUp,
   X,
 } from 'lucide-react';
@@ -73,7 +72,6 @@ const NAV_GROUPS = [
     items: [
       { href: '/notifications', label: 'Notifications', icon: Bell, tourId: 'nav-notifications' },
       { href: '/settings', label: 'Settings', icon: Settings, tourId: 'nav-settings' },
-      { href: '/security', label: 'Security', icon: ShieldCheck, tourId: 'nav-security' },
     ],
   },
 ];
@@ -170,7 +168,7 @@ export function PortalShell({ children }) {
       return pathname === '/investments' || pathname.startsWith('/investments/');
     }
     if (href === '/settings') {
-      return pathname === '/settings' || pathname === '/profile';
+      return pathname === '/settings' || pathname === '/profile' || pathname === '/security';
     }
     return pathname === href || pathname.startsWith(`${href}/`);
   };
@@ -346,7 +344,17 @@ export function PortalShell({ children }) {
 
         <div className={styles.sidebarFooter}>
           <div className={cn(styles.userCard, sidebarCollapsed && styles.userCardCollapsed)}>
-            <div className={styles.avatarCircle}>{initials}</div>
+            <div className={cn(styles.avatarCircle, 'overflow-hidden')}>
+              {user?.avatarUrl ? (
+                <img
+                  src={user.avatarUrl}
+                  alt={user.name || 'User avatar'}
+                  className="h-full w-full object-cover"
+                />
+              ) : (
+                initials
+              )}
+            </div>
             {!sidebarCollapsed && (
               <div className="min-w-0 flex-1">
                 <div className="flex items-center justify-between gap-1.5">

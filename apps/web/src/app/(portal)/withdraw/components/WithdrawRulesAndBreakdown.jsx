@@ -144,7 +144,7 @@ function WithdrawRulesAndBreakdownComponent({ summary }) {
           </button>
 
           <Link
-            href="/settings"
+            href="/settings?tab=wallet"
             className="text-xs font-medium text-slate-400 hover:text-slate-200"
           >
             Manage Payout Wallet →

@@ -19,20 +19,38 @@ import {
   Calendar,
   CheckCircle2,
   Clock,
+  Download,
   Lock,
+  ReceiptText,
   ShieldCheck,
   TrendingUp,
 } from 'lucide-react';
-import { EmptyState, formatUsdt, StatusBadge } from '@navrix/ui';
+import { Button, EmptyState, formatUsdt, StatusBadge } from '@navrix/ui';
 import { apiRequest } from '../../../../lib/api';
+import { useToast } from '../../../../components/ToastProvider';
 import { PaginationBar } from '../../../../components/TableControls';
+import { downloadStatementPdf } from '../components/InvestmentDetailModal';
 import styles from './investment-detail.module.css';
 
 export default function InvestmentDetailPage() {
   const params = useParams();
   const id = params.id;
+  const toast = useToast();
   const [schedPage, setSchedPage] = React.useState(1);
   const [schedLimit, setSchedLimit] = React.useState(10);
+  const [downloadingPdf, setDownloadingPdf] = React.useState(false);
+
+  const handleDownloadStatement = React.useCallback(async () => {
+    if (!id) return;
+    setDownloadingPdf(true);
+    try {
+      await downloadStatementPdf(id);
+    } catch (err) {
+      toast.error('Statement Download Failed', err?.message || 'Unable to generate PDF statement.');
+    } finally {
+      setDownloadingPdf(false);
+    }
+  }, [id, toast]);
 
   const { data: inv, isLoading } = useQuery({
     queryKey: ['investment-detail', id],
@@ -120,7 +138,19 @@ export default function InvestmentDetailPage() {
             </p>
           ) : null}
         </div>
-        <StatusBadge status={inv.status} />
+        <div className="flex flex-wrap items-center gap-2.5">
+          <StatusBadge status={inv.status} />
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            loading={downloadingPdf}
+            onClick={handleDownloadStatement}
+          >
+            <Download className="h-3.5 w-3.5" />
+            Download Statement PDF
+          </Button>
+        </div>
       </div>
 
       <div className={styles.summaryGrid}>
@@ -351,6 +381,75 @@ export default function InvestmentDetailPage() {
               itemLabel="days"
             />
           </>
+        )}
+      </section>
+
+      <section className={`${styles.tableCard} mt-6`}>
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <ReceiptText className="h-4 w-4 text-amber-400" />
+            <h2 className="text-sm font-bold text-slate-100">Associated Transactions</h2>
+          </div>
+          <span className="text-xs opacity-65">
+            {(inv.transactions || []).length} ledger entries
+          </span>
+        </div>
+
+        {(inv.transactions || []).length === 0 ? (
+          <EmptyState
+            title="No associated ledger transactions yet"
+            description="Yield credits, principal allocations, and maturity releases for this position will appear here."
+          />
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead>
+                <tr className="border-b border-white/10 text-[10px] uppercase tracking-wider opacity-60">
+                  <th className="py-2 pr-4">Entry UID</th>
+                  <th className="py-2 pr-4">Type</th>
+                  <th className="py-2 pr-4">Description</th>
+                  <th className="py-2 pr-4 text-right">Amount</th>
+                  <th className="py-2 pr-4 text-right">Balance After</th>
+                  <th className="py-2 text-right">Date</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-white/5">
+                {(inv.transactions || []).map((tx) => {
+                  const isDebit = tx.direction === 'DEBIT';
+                  const absAmt = Math.abs(Number(tx.amount || 0));
+                  return (
+                    <tr key={tx.ledgerUid || tx.entryUid || tx.id}>
+                      <td className="py-2.5 pr-4 font-mono text-[11px] font-semibold text-amber-300">
+                        {tx.ledgerUid || tx.entryUid}
+                      </td>
+                      <td className="py-2.5 pr-4 font-semibold text-slate-200">
+                        {tx.transactionType || tx.entryType}
+                      </td>
+                      <td className="py-2.5 pr-4 text-slate-400">
+                        {tx.description || inv.investmentUid}
+                      </td>
+                      <td
+                        className={`py-2.5 pr-4 text-right font-mono font-bold ${
+                          isDebit ? 'text-rose-400' : 'text-emerald-400'
+                        }`}
+                      >
+                        {isDebit ? '-' : '+'}
+                        {formatUsdt(absAmt)} {tx.asset || 'USDT'}
+                      </td>
+                      <td className="py-2.5 pr-4 text-right font-mono text-slate-300">
+                        {tx.balanceAfter !== undefined && tx.balanceAfter !== null
+                          ? `${formatUsdt(tx.balanceAfter)} ${tx.asset || 'USDT'}`
+                          : '—'}
+                      </td>
+                      <td className="py-2.5 text-right text-slate-400">
+                        {new Date(tx.createdAt).toLocaleString()}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
         )}
       </section>
     </div>

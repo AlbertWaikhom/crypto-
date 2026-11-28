@@ -341,7 +341,7 @@ export function WithdrawFormCard({
               <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
                 <span>Routed strictly to your verified BEP-20 wallet.</span>
                 <Link
-                  href="/settings"
+                  href="/settings?tab=wallet"
                   className="inline-flex items-center gap-1 font-semibold text-amber-400 hover:text-amber-300"
                 >
                   <span>Manage Wallet</span>
@@ -365,7 +365,7 @@ export function WithdrawFormCard({
                 submitting a withdrawal.
               </span>
               <Link
-                href="/settings"
+                href="/settings?tab=wallet"
                 className="inline-flex items-center gap-1 rounded-lg bg-amber-500 px-3 py-1.5 text-xs font-bold text-slate-950 hover:bg-amber-400 transition-colors"
               >
                 Register Wallet

@@ -1,12 +1,5 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import {
-  IsBoolean,
-  IsEmail,
-  IsOptional,
-  IsString,
-  MaxLength,
-  MinLength,
-} from 'class-validator';
+import { IsBoolean, IsEmail, IsOptional, IsString, MaxLength, MinLength } from 'class-validator';
 
 export class RegisterDto {
   @ApiProperty({ example: 'Alice Mercer' })
@@ -100,16 +93,22 @@ export class ResetPasswordDto {
 }
 
 export class ChangePasswordDto {
-  @ApiProperty()
+  @ApiPropertyOptional()
+  @IsOptional()
   @IsString()
-  @MinLength(1)
-  currentPassword!: string;
+  currentPassword?: string;
 
   @ApiProperty()
   @IsString()
   @MinLength(8)
   @MaxLength(128)
   newPassword!: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(128)
+  confirmNewPassword?: string;
 }
 
 export class VerifyEmailDto {
@@ -118,4 +117,3 @@ export class VerifyEmailDto {
   @MinLength(16)
   token!: string;
 }
-

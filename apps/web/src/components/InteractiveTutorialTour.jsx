@@ -105,14 +105,14 @@ const USER_TUTORIAL_STEPS = [
     icon: Share2Icon,
   },
   {
-    id: 'security-compliance',
-    title: 'Security, KYC & Compliance',
-    subtitle: 'Institutional protection and double-entry transparency',
+    id: 'settings-profile',
+    title: 'Profile, Password & Payout Wallet',
+    subtitle: 'Manage your account identity, password & BEP-20 payout wallet',
     description:
-      'Enforce TOTP 2FA authenticator app protection, review active login sessions, verify jurisdiction compliance, and customize your tutorial preferences at any time.',
-    targetSelector: '[data-tour="nav-security"], [data-tour="dock-more"]',
-    fallbackRoute: '/security',
-    highlightHint: 'Navigation · Security & Profile',
+      'Update your profile details, customize language and notification preferences, rotate your account password, and verify your mandatory BEP-20 payout wallet from one consolidated workspace.',
+    targetSelector: '[data-tour="nav-settings"], [data-tour="dock-more"]',
+    fallbackRoute: '/settings',
+    highlightHint: 'Navigation · Account Settings',
     icon: ShieldCheck,
   },
 ];

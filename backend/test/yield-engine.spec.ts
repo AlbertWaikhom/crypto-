@@ -1,12 +1,14 @@
-import { Prisma } from '@navrix/database';
-import { describe, expect, it } from 'vitest';
+import { prisma, Prisma } from '@navrix/database';
+import { describe, expect, it, vi } from 'vitest';
 import {
   countWeekdayAndWeekendDays,
   generateVariableDailySchedule,
+  getUserInvestmentPortfolioSummary,
   isEligibleYieldDay,
   runAutomatedYieldSweep,
   settleScheduleItemInternal,
 } from '../src/common/yield-engine';
+import { getUserReferralOverview } from '../src/referrals/referral.service';
 import {
   clearAllPortfolioCaches,
   getConsolidatedPortfolioOverview,
@@ -306,5 +308,161 @@ describe('NAVRIX Automated Period Yield Engine (Decimal Math & Reconciliation)',
       triggerType: 'STARTUP_RECOVERY',
     });
     expect(capturedWhere).not.toBeNull();
+  });
+
+  it('computes portfolio summary with separate settled vs projected curves and timeframe filtering', async () => {
+    const now = new Date();
+    const dMinus15 = new Date(now.getTime() - 15 * 86400_000);
+    const dMinus2 = new Date(now.getTime() - 2 * 86400_000);
+    const dMinus1 = new Date(now.getTime() - 1 * 86400_000);
+    const dPlus2 = new Date(now.getTime() + 2 * 86400_000);
+
+    const mockPrisma = {
+      wallet: {
+        findUnique: async () => ({
+          availableBalance: new Prisma.Decimal('100.00'),
+          profitBalance: new Prisma.Decimal('15.00'),
+        }),
+      },
+      investment: {
+        findMany: async () => [
+          {
+            id: 'inv-1',
+            principalAmount: new Prisma.Decimal('500.00'),
+            totalReturnRate: new Prisma.Decimal('10.00'),
+            interestRate: new Prisma.Decimal('10.00'),
+            expectedTotalReturn: new Prisma.Decimal('50.00'),
+            accruedYieldNet: new Prisma.Decimal('15.00'),
+            interestAmount: new Prisma.Decimal('15.00'),
+            status: 'ACTIVE',
+            startDate: dMinus15,
+            maturityDate: new Date(now.getTime() + 15 * 86400_000),
+            plan: {
+              code: 'CORE-30D',
+              name: 'Core 30D',
+              durationDays: 30,
+              totalReturnRate: new Prisma.Decimal('10.00'),
+              yieldSchedule: 'WEEKDAYS_ONLY',
+            },
+            dailySchedules: [{ status: 'PENDING', scheduledDate: dPlus2 }],
+          },
+        ],
+      },
+      interestRecord: {
+        findMany: async () => [
+          { creditedAt: dMinus15, amount: new Prisma.Decimal('5.00') },
+          { creditedAt: dMinus2, amount: new Prisma.Decimal('12.00') },
+          { creditedAt: dMinus1, amount: new Prisma.Decimal('-2.00') },
+        ],
+      },
+      investmentDailySchedule: {
+        findMany: async () => [
+          { scheduledDate: dPlus2, scheduledAmount: new Prisma.Decimal('10.00') },
+        ],
+      },
+    } as any;
+
+    const sevenDay = await getUserInvestmentPortfolioSummary(mockPrisma, 'usr-1', { range: '7d' });
+    expect(Number(sevenDay.investedCapital)).toBe(500);
+    expect(Number(sevenDay.totalAccumulatedEarnings)).toBe(15);
+    expect(
+      sevenDay.performanceSeries.some(
+        (p: any) =>
+          p.isFuture && p.projectedCumulative !== null && Number(p.projectedCumulative) > 15,
+      ),
+    ).toBe(true);
+    expect(
+      sevenDay.performanceSeries.every(
+        (p: any) =>
+          p.date >= dMinus2.toISOString().slice(0, 10) ||
+          p.date >= new Date(now.getTime() - 7 * 86400_000).toISOString().slice(0, 10),
+      ),
+    ).toBe(true);
+
+    const allRange = await getUserInvestmentPortfolioSummary(mockPrisma, 'usr-1', { range: 'all' });
+    expect(
+      allRange.performanceSeries.some((p: any) => p.date === dMinus15.toISOString().slice(0, 10)),
+    ).toBe(true);
+  });
+
+  it('computes activeReferralsCount, pendingEarnedUsdt, and availableCommissionUsdt in getUserReferralOverview', async () => {
+    vi.spyOn(prisma.user, 'findUnique').mockResolvedValue({
+      id: 'ref-root',
+      publicUid: 'USR-000001',
+      name: 'Alice',
+      referralCode: 'ALICE1',
+      createdAt: new Date(),
+    } as any);
+    vi.spyOn(prisma.user, 'findMany').mockImplementation((({ where }: any) => {
+      const parents: string[] = where?.referredById?.in || [];
+      if (parents.includes('ref-root')) {
+        return Promise.resolve([
+          {
+            id: 'child-1',
+            publicUid: 'USR-000002',
+            name: 'Bob',
+            email: 'bob@test.local',
+            status: 'ACTIVE',
+            createdAt: new Date(),
+            referredById: 'ref-root',
+          },
+        ]);
+      }
+      return Promise.resolve([]);
+    }) as any);
+    vi.spyOn(prisma.investment, 'groupBy').mockResolvedValue([
+      {
+        userId: 'child-1',
+        _sum: { principalAmount: new Prisma.Decimal('1000.00') },
+        _count: { id: 1 },
+      },
+    ] as any);
+    vi.spyOn(prisma.referralCommission, 'findMany').mockResolvedValue([
+      {
+        id: 'rc-1',
+        commissionUid: 'COM-0001',
+        investorId: 'child-1',
+        investmentId: 'inv-1',
+        level: 1,
+        ratePercent: new Prisma.Decimal('8.00'),
+        investmentAmount: new Prisma.Decimal('1000.00'),
+        commissionAmount: new Prisma.Decimal('80.00'),
+        asset: 'USDT',
+        status: 'CREDITED',
+        createdAt: new Date(),
+        investor: { publicUid: 'USR-000002', name: 'Bob' },
+        investment: { investmentUid: 'INV-1' },
+      },
+      {
+        id: 'rc-2',
+        commissionUid: 'COM-0002',
+        investorId: 'child-1',
+        investmentId: 'inv-2',
+        level: 1,
+        ratePercent: new Prisma.Decimal('8.00'),
+        investmentAmount: new Prisma.Decimal('500.00'),
+        commissionAmount: new Prisma.Decimal('40.00'),
+        asset: 'USDT',
+        status: 'PENDING',
+        createdAt: new Date(),
+        investor: { publicUid: 'USR-000002', name: 'Bob' },
+        investment: { investmentUid: 'INV-2' },
+      },
+    ] as any);
+    vi.spyOn(prisma.wallet, 'findUnique').mockResolvedValue({
+      availableBalance: new Prisma.Decimal('120.00'),
+      availableProfit: new Prisma.Decimal('60.00'),
+    } as any);
+
+    try {
+      const overview = await getUserReferralOverview('ref-root', 'https://testing.navrix.net');
+      expect(overview.totalReferrals).toBe(1);
+      expect(overview.activeReferralsCount).toBe(1);
+      expect(Number(overview.totalEarnedUsdt)).toBe(80);
+      expect(Number(overview.pendingEarnedUsdt)).toBe(40);
+      expect(Number(overview.availableCommissionUsdt)).toBe(60);
+    } finally {
+      vi.restoreAllMocks();
+    }
   });
 });

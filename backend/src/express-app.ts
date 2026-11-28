@@ -128,6 +128,16 @@ import {
   resolveWithdrawalSourceDeduction,
   verifyWithdrawalSecurityChallenge,
 } from './common/withdrawal-service';
+import {
+  applySecurePasswordChange,
+  buildUnifiedMePayload,
+  decodeBase64Avatar,
+  deleteLocalAvatarIfOwned,
+  normalizePreferencesInput,
+  normalizeProfileUpdateInput,
+  resolveSafeAvatarReadPath,
+  saveUserAvatarBuffer,
+} from './common/account-settings';
 
 // Safe BigInt JSON serialization for block numbers
 (BigInt.prototype as unknown as { toJSON?: () => string }).toJSON = function () {
@@ -266,6 +276,11 @@ function toPublicUser(user: {
   emailVerified: boolean;
   avatarUrl: string | null;
   twoFactorEnabled: boolean;
+  country?: string | null;
+  preferredLanguage?: string;
+  timezone?: string;
+  emailNotificationsEnabled?: boolean;
+  investmentNotificationsEnabled?: boolean;
   tutorialEnabled?: boolean;
   tutorialCompleted?: boolean;
   createdAt: Date | string;
@@ -275,6 +290,11 @@ function toPublicUser(user: {
     name: user.name,
     email: user.email,
     phone: user.phone,
+    country: user.country ?? null,
+    preferredLanguage: user.preferredLanguage || 'en-US',
+    timezone: user.timezone || 'UTC',
+    emailNotificationsEnabled: user.emailNotificationsEnabled ?? true,
+    investmentNotificationsEnabled: user.investmentNotificationsEnabled ?? true,
     role: user.role,
     status: user.status,
     emailVerified: user.emailVerified,
@@ -4078,31 +4098,86 @@ router.post(
   '/auth/change-password',
   requireAuth,
   asyncHandler(async (req, res) => {
-    const { currentPassword, newPassword } = req.body || {};
-    const pwdCheck = passwordPolicySchema.safeParse(newPassword);
-    if (!pwdCheck.success) {
-      return sendError(
-        res,
-        'WEAK_PASSWORD',
-        pwdCheck.error.issues[0]?.message || 'Password does not meet security policy.',
-        400,
-      );
-    }
+    const { currentPassword, newPassword, confirmNewPassword } = req.body || {};
+    const rawRefreshToken = req.cookies?.navrix_refresh_token;
+    const keepRefreshTokenHash = rawRefreshToken ? hashToken(String(rawRefreshToken)) : null;
 
-    const user = req.user;
-    if (user.passwordHash) {
-      const ok = await bcrypt.compare(String(currentPassword || ''), user.passwordHash);
-      if (!ok) {
-        return sendError(res, 'INVALID_CURRENT_PASSWORD', 'Current password is incorrect.', 400);
-      }
-    }
-
-    const passwordHash = await bcrypt.hash(newPassword, 12);
-    await prisma.user.update({
-      where: { id: user.id },
-      data: { passwordHash },
+    const outcome = await applySecurePasswordChange({
+      prisma,
+      userId: req.userId!,
+      currentPassword: typeof currentPassword === 'string' ? currentPassword : '',
+      newPassword: typeof newPassword === 'string' ? newPassword : '',
+      confirmNewPassword: typeof confirmNewPassword === 'string' ? confirmNewPassword : undefined,
+      keepRefreshTokenHash,
     });
-    return sendSuccess(res, { passwordChanged: true });
+
+    if (!outcome.ok) {
+      return sendError(res, outcome.code, outcome.message, outcome.status);
+    }
+
+    const meta = getRequestMeta(req);
+    await recordAudit({
+      adminId: null,
+      actorRole: req.user.role,
+      action: AuditAction.USER_PASSWORD_CHANGED,
+      targetType: 'USER',
+      targetId: outcome.publicUid,
+      oldValue: { hadPassword: outcome.hadExistingPassword },
+      newValue: {
+        passwordUpdated: true,
+        revokedOtherSessions: outcome.revokedOtherSessions,
+      },
+      ipAddress: meta.ipAddress,
+      userAgent: meta.userAgent,
+      requestId: meta.requestId,
+    });
+
+    await notifyUser({
+      userId: req.userId!,
+      eventType: NotificationEventType.PASSWORD_CHANGED,
+      title: 'Account Password Changed',
+      message:
+        outcome.revokedOtherSessions > 0
+          ? `Your account password was updated and ${outcome.revokedOtherSessions} other active session(s) were signed out.`
+          : 'Your account password was updated successfully.',
+    });
+
+    const baseUrl = getPublicPortalBaseUrl();
+    const html = renderInstitutionalEmail({
+      badge: 'Security Alert · Password Updated',
+      badgeColor: '#f5b82e',
+      title: 'Your NAVRIX Password Was Changed',
+      subtitle: `Security confirmation for account ${outcome.publicUid}`,
+      greeting: `Hello ${outcome.name || 'Investor'},`,
+      introHtml:
+        'This email confirms that the password for your <strong>NAVRIX</strong> account was just updated. For your protection, any other active device sessions have been signed out automatically.',
+      rows: [
+        { label: 'Account UID', value: outcome.publicUid, mono: true, accent: '#f5b82e' },
+        { label: 'Email', value: outcome.email },
+        { label: 'Updated At', value: new Date().toUTCString() },
+        { label: 'Request IP', value: meta.ipAddress || 'Unknown', mono: true },
+        {
+          label: 'Other Sessions Revoked',
+          value: String(outcome.revokedOtherSessions),
+          accent: '#34d399',
+        },
+      ],
+      ctaLabel: 'Review Profile & Security Settings',
+      ctaUrl: `${baseUrl}/settings?tab=profile`,
+      footerNote:
+        'If you did not initiate this change, reset your password immediately from the login page and contact security support.',
+    });
+
+    dispatchHtmlEmail({
+      to: outcome.email,
+      subject: `[NAVRIX Security] Password Changed for ${outcome.publicUid}`,
+      html,
+    }).catch((err) => console.warn('[Password Change Email Error]:', err));
+
+    return sendSuccess(res, {
+      passwordChanged: true,
+      revokedOtherSessions: outcome.revokedOtherSessions,
+    });
   }),
 );
 
@@ -5365,7 +5440,11 @@ router.get(
   requireAuth,
   asyncHandler(async (req, res) => {
     await ensureRecentUserSweep(req.userId!);
-    const summary = await getUserInvestmentPortfolioSummary(prisma, req.userId!);
+    const summary = await getUserInvestmentPortfolioSummary(prisma, req.userId!, {
+      range: req.query?.range ? String(req.query.range) : undefined,
+      dateFrom: req.query?.dateFrom ? String(req.query.dateFrom) : undefined,
+      dateTo: req.query?.dateTo ? String(req.query.dateTo) : undefined,
+    });
     return sendSuccess(res, summary);
   }),
 );
@@ -5500,6 +5579,10 @@ router.get(
     if (pq.status && Object.values(InvestmentStatus).includes(pq.status as InvestmentStatus)) {
       where.status = pq.status as InvestmentStatus;
     }
+    const invDateRange = buildDateRangeFilter(pq.dateFrom, pq.dateTo);
+    if (invDateRange) {
+      where.startDate = invDateRange;
+    }
     if (pq.q) {
       where.OR = [
         { investmentUid: { contains: pq.q } },
@@ -5621,7 +5704,87 @@ router.get(
     if (!inv) {
       return sendError(res, 'INVESTMENT_NOT_FOUND', 'Investment record was not found.', 404);
     }
-    return sendSuccess(res, inv);
+    const transactions = await prisma.ledgerEntry.findMany({
+      where: {
+        userId: req.userId!,
+        OR: [
+          { referenceId: inv.investmentUid },
+          ...(inv.deposit?.depositUid ? [{ referenceId: inv.deposit.depositUid }] : []),
+        ],
+      },
+      orderBy: { createdAt: 'desc' },
+      take: 40,
+      select: {
+        ledgerUid: true,
+        transactionType: true,
+        direction: true,
+        amount: true,
+        asset: true,
+        balanceAfter: true,
+        description: true,
+        createdAt: true,
+      },
+    });
+    return sendSuccess(res, { ...inv, transactions });
+  }),
+);
+
+router.get(
+  '/investments/:id/statement',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    await ensureRecentUserSweep(req.userId!);
+    const uidOrId = String(req.params.id);
+    const inv = await prisma.investment.findFirst({
+      where: {
+        userId: req.userId,
+        OR: [{ investmentUid: uidOrId }, { id: uidOrId }],
+      },
+      include: {
+        plan: true,
+        dailySchedules: { orderBy: { dayNumber: 'asc' } },
+      },
+    });
+    if (!inv) {
+      return sendError(res, 'INVESTMENT_NOT_FOUND', 'Investment record was not found.', 404);
+    }
+    const rows = inv.dailySchedules || [];
+    const pdf = await generateNavrixPdfBuffer({
+      title: `Investment Statement — ${inv.investmentUid}`,
+      subtitle: `${inv.plan?.name || (inv.termsSnapshot as any)?.name || 'Investment Plan'} · Principal ${formatPdfAmount(inv.principalAmount, inv.asset || 'USDT')}`,
+      reportType: 'INVESTMENT_POSITION_STATEMENT',
+      generatedBy: `${req.user.name} (${req.user.publicUid})`,
+      scopeLabel: `Status: ${inv.status} · Duration: ${inv.plan?.durationDays || (inv.termsSnapshot as any)?.durationDays || 30} Days · Return Target: ${Number(inv.totalReturnRate || inv.interestRate || 0).toFixed(2)}%`,
+      appliedFilters: [`Investment=${inv.investmentUid}`],
+      totalMatchedRecords: rows.length,
+      rows,
+      filenamePrefix: `navrix-statement-${inv.investmentUid}`,
+      columns: [
+        { header: 'Day', width: 45, value: (r) => `Day ${r.dayNumber}` },
+        {
+          header: 'Scheduled Date',
+          width: 115,
+          value: (r) => formatPdfTimestampUtc(r.scheduledDate),
+        },
+        { header: 'Entry Type', width: 130, value: (r) => r.entryType },
+        {
+          header: 'Rate',
+          width: 70,
+          align: 'right',
+          value: (r) => `${Number(r.scheduledRate).toFixed(2)}%`,
+        },
+        {
+          header: 'Scheduled Yield',
+          width: 105,
+          align: 'right',
+          value: (r) =>
+            `${Number(r.scheduledAmount) >= 0 ? '+' : ''}${formatPdfAmount(r.scheduledAmount, 'USDT')}`,
+        },
+        { header: 'Status', width: 85, value: (r) => r.status },
+        { header: 'Settled At', width: 120, value: (r) => formatPdfTimestampUtc(r.settledAt) },
+      ],
+    });
+    return sendPdfResponse(res, pdf, `navrix-statement-${inv.investmentUid}`);
   }),
 );
 
@@ -6047,53 +6210,7 @@ router.get(
 );
 
 async function buildMePayload(userId: string) {
-  const user = await prisma.user.findUniqueOrThrow({
-    where: { id: userId },
-    include: { complianceProfile: true },
-  });
-
-  return {
-    uid: user.publicUid,
-    name: user.name,
-    email: user.email,
-    phone: user.phone,
-    role: user.role,
-    status: user.status,
-    emailVerified: user.emailVerified,
-    avatarUrl: user.avatarUrl,
-    twoFactorEnabled: user.twoFactorEnabled,
-    tutorialEnabled: user.tutorialEnabled,
-    tutorialCompleted: user.tutorialCompleted,
-    tutorialCompletedAt: user.tutorialCompletedAt ? user.tutorialCompletedAt.toISOString() : null,
-    hasPassword: Boolean(user.passwordHash),
-    payoutWallet: {
-      address: user.payoutWalletAddress,
-      network: user.payoutWalletNetwork,
-      updatedAt: user.payoutWalletUpdatedAt ? user.payoutWalletUpdatedAt.toISOString() : null,
-      lockUntil:
-        user.payoutWalletLockUntil && user.payoutWalletLockUntil > new Date()
-          ? user.payoutWalletLockUntil.toISOString()
-          : null,
-    },
-    lastLoginAt: user.lastLoginAt,
-    createdAt: user.createdAt,
-    compliance: user.complianceProfile
-      ? {
-          kycStatus: user.complianceProfile.kycStatus,
-          country: user.complianceProfile.country,
-          taxResidency: user.complianceProfile.taxResidency,
-          taxIdMasked: user.complianceProfile.taxIdMasked,
-          termsAcceptedAt: user.complianceProfile.termsAcceptedAt,
-          privacyAcceptedAt: user.complianceProfile.privacyAcceptedAt,
-          riskDisclosureAcceptedAt: user.complianceProfile.riskDisclosureAcceptedAt,
-          investmentAgreementAcceptedAt: user.complianceProfile.investmentAgreementAcceptedAt,
-        }
-      : null,
-    accountDeletion:
-      user.status === UserStatus.PENDING_DELETION || user.status === UserStatus.AWAITING_SETTLEMENT
-        ? await getPendingDeletionStatus(prisma, user.id)
-        : null,
-  };
+  return buildUnifiedMePayload(prisma, userId);
 }
 
 // =============================================================================
@@ -6205,15 +6322,105 @@ router.patch(
   '/users/me',
   requireAuth,
   asyncHandler(async (req, res) => {
-    const { name, phone } = req.body || {};
+    const parsed = normalizeProfileUpdateInput((req.body || {}) as Record<string, unknown>);
+    if (!parsed.ok) {
+      return sendError(res, parsed.code, parsed.message, 400);
+    }
     await prisma.user.update({
       where: { id: req.userId },
-      data: {
-        ...(name ? { name: String(name).trim() } : {}),
-        ...(phone !== undefined ? { phone: String(phone).trim() || null } : {}),
-      },
+      data: parsed.data,
     });
     return sendSuccess(res, await buildMePayload(req.userId!));
+  }),
+);
+
+router.patch(
+  '/users/me/preferences',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    const parsed = normalizePreferencesInput((req.body || {}) as Record<string, unknown>);
+    if (!parsed.ok) {
+      return sendError(res, parsed.code, parsed.message, 400);
+    }
+    await prisma.user.update({
+      where: { id: req.userId },
+      data: parsed.data,
+    });
+    return sendSuccess(res, await buildMePayload(req.userId!));
+  }),
+);
+
+router.post(
+  '/users/me/avatar',
+  requireAuth,
+  upload.single('avatar'),
+  asyncHandler(async (req, res) => {
+    const buffer = req.file?.buffer || decodeBase64Avatar(req.body?.imageBase64);
+    if (!buffer) {
+      return sendError(
+        res,
+        'AVATAR_IMAGE_REQUIRED',
+        'Upload a valid PNG, JPEG, or WebP profile image (up to 2 MB).',
+        400,
+      );
+    }
+
+    const existing = await prisma.user.findUniqueOrThrow({
+      where: { id: req.userId! },
+      select: { avatarUrl: true },
+    });
+
+    try {
+      const stored = await saveUserAvatarBuffer(buffer);
+      await prisma.user.update({
+        where: { id: req.userId! },
+        data: { avatarUrl: stored.avatarUrl },
+      });
+      await deleteLocalAvatarIfOwned(existing.avatarUrl);
+      return sendSuccess(res, await buildMePayload(req.userId!));
+    } catch (err: any) {
+      return sendError(
+        res,
+        err?.code || 'INVALID_AVATAR_FORMAT',
+        err?.message || 'Unable to process profile picture.',
+        err?.status || 400,
+      );
+    }
+  }),
+);
+
+router.delete(
+  '/users/me/avatar',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    const existing = await prisma.user.findUniqueOrThrow({
+      where: { id: req.userId! },
+      select: { avatarUrl: true },
+    });
+    await prisma.user.update({
+      where: { id: req.userId! },
+      data: { avatarUrl: null },
+    });
+    await deleteLocalAvatarIfOwned(existing.avatarUrl);
+    return sendSuccess(res, await buildMePayload(req.userId!));
+  }),
+);
+
+router.get(
+  '/users/avatars/:filename',
+  asyncHandler(async (req, res) => {
+    const resolved = resolveSafeAvatarReadPath(String(req.params.filename || ''));
+    if (!resolved) {
+      return sendError(res, 'AVATAR_NOT_FOUND', 'Avatar not found.', 404);
+    }
+    try {
+      const buf = await fsPromises.readFile(resolved.filePath);
+      res.setHeader('Content-Type', resolved.mimeType);
+      res.setHeader('Cache-Control', 'public, max-age=86400');
+      return res.send(buf);
+    } catch {
+      return sendError(res, 'AVATAR_NOT_FOUND', 'Avatar not found.', 404);
+    }
   }),
 );
 
@@ -6529,7 +6736,13 @@ router.get(
   '/referrals/overview',
   requireAuth,
   asyncHandler(async (req, res) => {
-    const origin = `${req.protocol}://${req.get('host') || 'localhost:3000'}`;
+    const host = req.get('host') || 'localhost:3000';
+    const fwdProto = String(req.headers['x-forwarded-proto'] || '')
+      .split(',')[0]
+      .trim();
+    const isLocalHost = host.startsWith('localhost') || host.startsWith('127.0.0.1');
+    const proto = fwdProto || (isLocalHost ? req.protocol : 'https');
+    const origin = `${proto}://${host}`;
     const overview = await getUserReferralOverview(req.userId!, origin);
     return sendSuccess(res, overview);
   }),
@@ -6548,6 +6761,9 @@ router.get(
     if (req.query.level) {
       const lvl = Number(req.query.level);
       if (Number.isFinite(lvl) && lvl >= 1 && lvl <= 10) where.level = lvl;
+    }
+    if (req.query.status) {
+      where.status = String(req.query.status).trim().toUpperCase();
     }
     if (pq.q) {
       where.OR = [

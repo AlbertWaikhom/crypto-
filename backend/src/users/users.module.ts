@@ -1,11 +1,39 @@
-import { Body, Controller, Get, Injectable, Module, Patch, Put, UseGuards } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Delete,
+  Get,
+  HttpStatus,
+  Injectable,
+  Module,
+  Param,
+  Patch,
+  Post,
+  Put,
+  Req,
+  Res,
+  UploadedFile,
+  UseGuards,
+  UseInterceptors,
+} from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { IsBoolean, IsOptional, IsString, MaxLength, MinLength } from 'class-validator';
+import type { Request, Response } from 'express';
+import * as fsPromises from 'fs/promises';
 import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
 import { AuthenticatedUser, CurrentUser } from '../common/decorators/current-user.decorator';
 import { PrismaService } from '../common/prisma.service';
-import { getPendingDeletionStatus } from '../common/account-deletion';
-import { UserStatus } from '@navrix/database';
+import { AppException } from '../common/errors/app.exception';
+import {
+  buildUnifiedMePayload,
+  decodeBase64Avatar,
+  deleteLocalAvatarIfOwned,
+  normalizePreferencesInput,
+  normalizeProfileUpdateInput,
+  resolveSafeAvatarReadPath,
+  saveUserAvatarBuffer,
+} from '../common/account-settings';
 
 export class UpdateProfileDto {
   @IsOptional()
@@ -18,6 +46,31 @@ export class UpdateProfileDto {
   @IsString()
   @MaxLength(32)
   phone?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(80)
+  country?: string;
+}
+
+export class UpdatePreferencesDto {
+  @IsOptional()
+  @IsString()
+  @MaxLength(24)
+  preferredLanguage?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(64)
+  timezone?: string;
+
+  @IsOptional()
+  @IsBoolean()
+  emailNotificationsEnabled?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  investmentNotificationsEnabled?: boolean;
 }
 
 export class UpdateComplianceDto {
@@ -58,52 +111,75 @@ export class UsersService {
   constructor(private readonly prisma: PrismaService) {}
 
   async getMe(userId: string) {
-    const user = await this.prisma.user.findUniqueOrThrow({
-      where: { id: userId },
-      include: { complianceProfile: true },
-    });
-
-    return {
-      uid: user.publicUid,
-      name: user.name,
-      email: user.email,
-      phone: user.phone,
-      role: user.role,
-      status: user.status,
-      emailVerified: user.emailVerified,
-      avatarUrl: user.avatarUrl,
-      twoFactorEnabled: user.twoFactorEnabled,
-      hasPassword: Boolean(user.passwordHash),
-      lastLoginAt: user.lastLoginAt,
-      createdAt: user.createdAt,
-      accountDeletion:
-        user.status === UserStatus.PENDING_DELETION ||
-        user.status === UserStatus.AWAITING_SETTLEMENT
-          ? await getPendingDeletionStatus(this.prisma, user.id)
-          : null,
-      compliance: user.complianceProfile
-        ? {
-            kycStatus: user.complianceProfile.kycStatus,
-            country: user.complianceProfile.country,
-            taxResidency: user.complianceProfile.taxResidency,
-            taxIdMasked: user.complianceProfile.taxIdMasked,
-            termsAcceptedAt: user.complianceProfile.termsAcceptedAt,
-            privacyAcceptedAt: user.complianceProfile.privacyAcceptedAt,
-            riskDisclosureAcceptedAt: user.complianceProfile.riskDisclosureAcceptedAt,
-            investmentAgreementAcceptedAt: user.complianceProfile.investmentAgreementAcceptedAt,
-          }
-        : null,
-    };
+    return buildUnifiedMePayload(this.prisma, userId);
   }
 
   async updateProfile(userId: string, dto: UpdateProfileDto) {
+    const parsed = normalizeProfileUpdateInput(dto as unknown as Record<string, unknown>);
+    if (!parsed.ok) {
+      throw new AppException(parsed.code, parsed.message, HttpStatus.BAD_REQUEST);
+    }
     await this.prisma.user.update({
       where: { id: userId },
-      data: {
-        ...(dto.name ? { name: dto.name.trim() } : {}),
-        ...(dto.phone !== undefined ? { phone: dto.phone.trim() || null } : {}),
-      },
+      data: parsed.data,
     });
+    return this.getMe(userId);
+  }
+
+  async updatePreferences(userId: string, dto: UpdatePreferencesDto) {
+    const parsed = normalizePreferencesInput(dto as unknown as Record<string, unknown>);
+    if (!parsed.ok) {
+      throw new AppException(parsed.code, parsed.message, HttpStatus.BAD_REQUEST);
+    }
+    await this.prisma.user.update({
+      where: { id: userId },
+      data: parsed.data,
+    });
+    return this.getMe(userId);
+  }
+
+  async uploadAvatar(userId: string, file?: { buffer?: Buffer }, imageBase64?: unknown) {
+    const buffer = file?.buffer || decodeBase64Avatar(imageBase64);
+    if (!buffer) {
+      throw new AppException(
+        'AVATAR_IMAGE_REQUIRED',
+        'Upload a valid PNG, JPEG, or WebP profile image (up to 2 MB).',
+        HttpStatus.BAD_REQUEST,
+      );
+    }
+
+    const existing = await this.prisma.user.findUniqueOrThrow({
+      where: { id: userId },
+      select: { avatarUrl: true },
+    });
+
+    try {
+      const stored = await saveUserAvatarBuffer(buffer);
+      await this.prisma.user.update({
+        where: { id: userId },
+        data: { avatarUrl: stored.avatarUrl },
+      });
+      await deleteLocalAvatarIfOwned(existing.avatarUrl);
+      return this.getMe(userId);
+    } catch (err: any) {
+      throw new AppException(
+        err?.code || 'INVALID_AVATAR_FORMAT',
+        err?.message || 'Unable to process profile picture.',
+        err?.status || HttpStatus.BAD_REQUEST,
+      );
+    }
+  }
+
+  async removeAvatar(userId: string) {
+    const existing = await this.prisma.user.findUniqueOrThrow({
+      where: { id: userId },
+      select: { avatarUrl: true },
+    });
+    await this.prisma.user.update({
+      where: { id: userId },
+      data: { avatarUrl: null },
+    });
+    await deleteLocalAvatarIfOwned(existing.avatarUrl);
     return this.getMe(userId);
   }
 
@@ -140,26 +216,79 @@ export class UsersService {
   }
 }
 
-@ApiTags('Users & Compliance')
-@ApiBearerAuth()
-@UseGuards(JwtAuthGuard)
+@ApiTags('Users & Account Settings')
 @Controller('users')
 export class UsersController {
   constructor(private readonly usersService: UsersService) {}
 
   @Get('me')
-  @ApiOperation({ summary: 'Get authenticated user profile and compliance status' })
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard)
+  @ApiOperation({ summary: 'Get authenticated user profile, preferences and payout info' })
   async getMe(@CurrentUser() user: AuthenticatedUser) {
     return this.usersService.getMe(user.id);
   }
 
   @Patch('me')
-  @ApiOperation({ summary: 'Update authenticated user profile fields' })
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard)
+  @ApiOperation({ summary: 'Update authenticated user profile fields (name, phone, country)' })
   async updateMe(@CurrentUser() user: AuthenticatedUser, @Body() dto: UpdateProfileDto) {
     return this.usersService.updateProfile(user.id, dto);
   }
 
+  @Patch('me/preferences')
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard)
+  @ApiOperation({ summary: 'Update language, timezone and notification preferences' })
+  async updatePreferences(
+    @CurrentUser() user: AuthenticatedUser,
+    @Body() dto: UpdatePreferencesDto,
+  ) {
+    return this.usersService.updatePreferences(user.id, dto);
+  }
+
+  @Post('me/avatar')
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard)
+  @UseInterceptors(FileInterceptor('avatar'))
+  @ApiOperation({ summary: 'Upload or replace profile picture' })
+  async uploadAvatar(
+    @CurrentUser() user: AuthenticatedUser,
+    @UploadedFile() file: Express.Multer.File | undefined,
+    @Req() req: Request,
+  ) {
+    return this.usersService.uploadAvatar(user.id, file, (req.body as any)?.imageBase64);
+  }
+
+  @Delete('me/avatar')
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard)
+  @ApiOperation({ summary: 'Remove custom profile picture' })
+  async removeAvatar(@CurrentUser() user: AuthenticatedUser) {
+    return this.usersService.removeAvatar(user.id);
+  }
+
+  @Get('avatars/:filename')
+  @ApiOperation({ summary: 'Serve uploaded user avatar image' })
+  async serveAvatar(@Param('filename') filename: string, @Res() res: Response) {
+    const resolved = resolveSafeAvatarReadPath(filename);
+    if (!resolved) {
+      throw new AppException('AVATAR_NOT_FOUND', 'Avatar not found.', HttpStatus.NOT_FOUND);
+    }
+    try {
+      const buf = await fsPromises.readFile(resolved.filePath);
+      res.setHeader('Content-Type', resolved.mimeType);
+      res.setHeader('Cache-Control', 'public, max-age=86400');
+      res.send(buf);
+    } catch {
+      throw new AppException('AVATAR_NOT_FOUND', 'Avatar not found.', HttpStatus.NOT_FOUND);
+    }
+  }
+
   @Put('me/compliance')
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard)
   @ApiOperation({
     summary: 'Update configurable compliance placeholders (Country, Tax Residency, Disclosures)',
   })

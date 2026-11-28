@@ -1101,11 +1101,20 @@ export async function applyManualYieldCorrectionInternal(
 /**
  * Computes comprehensive user Investment Portfolio & Performance analytics.
  */
-export async function getUserInvestmentPortfolioSummary(prisma: PrismaClient, userId: string) {
+export async function getUserInvestmentPortfolioSummary(
+  prisma: PrismaClient,
+  userId: string,
+  options?: { range?: string; dateFrom?: string; dateTo?: string },
+) {
   const tz = getConfiguredBusinessTimezone();
   const weekendNow = isWeekendDateInTimezone(new Date(), tz);
-  const startOfUtcDay = new Date();
+  const now = new Date();
+  const startOfUtcDay = new Date(now);
   startOfUtcDay.setUTCHours(0, 0, 0, 0);
+  const todayKey = startOfUtcDay.toISOString().slice(0, 10);
+
+  const rawRange = String(options?.range || '30d').toLowerCase();
+  const range = ['7d', '30d', '90d', 'ytd', 'all', 'custom'].includes(rawRange) ? rawRange : '30d';
 
   const [wallet, investments, recentYieldRecords, pendingSchedules] = await Promise.all([
     prisma.wallet.findUnique({ where: { userId_asset: { userId, asset: 'USDT' } } }),
@@ -1131,7 +1140,7 @@ export async function getUserInvestmentPortfolioSummary(prisma: PrismaClient, us
     prisma.interestRecord.findMany({
       where: { userId },
       orderBy: { creditedAt: 'asc' },
-      take: 180,
+      take: 365,
       select: {
         interestUid: true,
         amount: true,
@@ -1148,7 +1157,7 @@ export async function getUserInvestmentPortfolioSummary(prisma: PrismaClient, us
         status: 'PENDING',
       },
       orderBy: { scheduledDate: 'asc' },
-      take: 90,
+      take: 180,
       select: { scheduledDate: true, scheduledAmount: true, scheduledRate: true, entryType: true },
     }),
   ]);
@@ -1186,7 +1195,15 @@ export async function getUserInvestmentPortfolioSummary(prisma: PrismaClient, us
   }
 
   let todayYieldAllocation = new Prisma.Decimal(0);
-  const byDate = new Map<string, { settled: Prisma.Decimal; projected: Prisma.Decimal }>();
+  const byDate = new Map<
+    string,
+    {
+      settledPos: Prisma.Decimal;
+      settledNeg: Prisma.Decimal;
+      settledNet: Prisma.Decimal;
+      projected: Prisma.Decimal;
+    }
+  >();
 
   for (const r of recentYieldRecords) {
     const amt = new Prisma.Decimal(r.amount || 0);
@@ -1195,17 +1212,26 @@ export async function getUserInvestmentPortfolioSummary(prisma: PrismaClient, us
     }
     const dayKey = r.creditedAt.toISOString().slice(0, 10);
     const cur = byDate.get(dayKey) || {
-      settled: new Prisma.Decimal(0),
+      settledPos: new Prisma.Decimal(0),
+      settledNeg: new Prisma.Decimal(0),
+      settledNet: new Prisma.Decimal(0),
       projected: new Prisma.Decimal(0),
     };
-    cur.settled = cur.settled.plus(amt);
+    if (amt.lt(0)) {
+      cur.settledNeg = cur.settledNeg.plus(amt);
+    } else {
+      cur.settledPos = cur.settledPos.plus(amt);
+    }
+    cur.settledNet = cur.settledNet.plus(amt);
     byDate.set(dayKey, cur);
   }
 
   for (const s of pendingSchedules) {
     const dayKey = s.scheduledDate.toISOString().slice(0, 10);
     const cur = byDate.get(dayKey) || {
-      settled: new Prisma.Decimal(0),
+      settledPos: new Prisma.Decimal(0),
+      settledNeg: new Prisma.Decimal(0),
+      settledNet: new Prisma.Decimal(0),
       projected: new Prisma.Decimal(0),
     };
     cur.projected = cur.projected.plus(s.scheduledAmount);
@@ -1213,42 +1239,115 @@ export async function getUserInvestmentPortfolioSummary(prisma: PrismaClient, us
   }
 
   const rawSortedDates = Array.from(byDate.keys()).sort();
-  // Ensure continuous calendar dates (including Saturdays & Sundays) so charts render flat weekend plateaus
-  const filledDates: string[] = [];
+  let performanceSeries: Array<{
+    date: string;
+    label: string;
+    isWeekend: boolean;
+    isFuture: boolean;
+    dailyPositive: number;
+    dailyNegative: number;
+    dailySettled: number;
+    dailyScheduled: number;
+    cumulativeSettled: number | null;
+    projectedCumulative: number | null;
+    cumulativeReturn: number;
+  }> = [];
+
   if (rawSortedDates.length > 0) {
-    const startCal = new Date(`${rawSortedDates[0]}T00:00:00.000Z`);
-    const endCal = new Date(`${rawSortedDates[rawSortedDates.length - 1]}T00:00:00.000Z`);
-    const maxSpanDays = 60;
-    const totalCal = Math.min(
-      maxSpanDays,
-      Math.max(1, Math.round((endCal.getTime() - startCal.getTime()) / 86_400_000) + 1),
-    );
-    const iterStart = new Date(endCal.getTime() - (totalCal - 1) * 86_400_000);
-    for (let i = 0; i < totalCal; i++) {
-      const d = new Date(iterStart.getTime() + i * 86_400_000);
-      filledDates.push(d.toISOString().slice(0, 10));
+    let windowStartCal: Date;
+    let windowEndCal: Date = new Date(`${rawSortedDates[rawSortedDates.length - 1]}T00:00:00.000Z`);
+    if (windowEndCal < startOfUtcDay) windowEndCal = new Date(startOfUtcDay);
+
+    if (options?.dateFrom) {
+      const parsedFrom = new Date(`${options.dateFrom.slice(0, 10)}T00:00:00.000Z`);
+      windowStartCal = Number.isNaN(parsedFrom.getTime())
+        ? new Date(startOfUtcDay.getTime() - 29 * 86_400_000)
+        : parsedFrom;
+      if (options?.dateTo) {
+        const parsedTo = new Date(`${options.dateTo.slice(0, 10)}T00:00:00.000Z`);
+        if (!Number.isNaN(parsedTo.getTime()) && parsedTo >= windowStartCal) {
+          windowEndCal = parsedTo;
+        }
+      }
+    } else if (range === '7d') {
+      windowStartCal = new Date(startOfUtcDay.getTime() - 6 * 86_400_000);
+    } else if (range === '30d') {
+      windowStartCal = new Date(startOfUtcDay.getTime() - 29 * 86_400_000);
+    } else if (range === '90d') {
+      windowStartCal = new Date(startOfUtcDay.getTime() - 89 * 86_400_000);
+    } else if (range === 'ytd') {
+      windowStartCal = new Date(Date.UTC(startOfUtcDay.getUTCFullYear(), 0, 1));
+    } else {
+      windowStartCal = new Date(`${rawSortedDates[0]}T00:00:00.000Z`);
     }
+
+    // Running baseline prior to windowStartCal
+    let baselineSettled = new Prisma.Decimal(0);
+    for (const dk of rawSortedDates) {
+      if (dk < windowStartCal.toISOString().slice(0, 10)) {
+        baselineSettled = baselineSettled.plus(byDate.get(dk)!.settledNet);
+      }
+    }
+
+    const totalCal = Math.min(
+      180,
+      Math.max(1, Math.round((windowEndCal.getTime() - windowStartCal.getTime()) / 86_400_000) + 1),
+    );
+    const iterStart =
+      totalCal >= 180 ? new Date(windowEndCal.getTime() - 179 * 86_400_000) : windowStartCal;
+
+    let runningSettled = baselineSettled;
+    let runningProjected = new Prisma.Decimal(0);
+    let projectedStarted = false;
+
+    performanceSeries = Array.from({ length: totalCal }, (_, i) => {
+      const d = new Date(iterStart.getTime() + i * 86_400_000);
+      const dateStr = d.toISOString().slice(0, 10);
+      const bucket = byDate.get(dateStr) || {
+        settledPos: new Prisma.Decimal(0),
+        settledNeg: new Prisma.Decimal(0),
+        settledNet: new Prisma.Decimal(0),
+        projected: new Prisma.Decimal(0),
+      };
+      const isWeekend = isWeekendDateInTimezone(new Date(`${dateStr}T12:00:00.000Z`), tz);
+      const isFuture = dateStr > todayKey;
+
+      if (!isFuture) {
+        runningSettled = runningSettled.plus(bucket.settledNet);
+      }
+      if (dateStr === todayKey || (isFuture && !projectedStarted)) {
+        runningProjected = runningSettled;
+        projectedStarted = true;
+      }
+      if (isFuture) {
+        runningProjected = runningProjected.plus(bucket.projected);
+      }
+
+      const settledVal = !isFuture ? Number(runningSettled.toFixed(2)) : null;
+      const projVal =
+        dateStr >= todayKey && (pendingSchedules.length > 0 || dateStr === todayKey)
+          ? Number(runningProjected.toFixed(2))
+          : null;
+
+      return {
+        date: dateStr,
+        label: dateStr.slice(5),
+        isWeekend,
+        isFuture,
+        dailyPositive: Number(bucket.settledPos.toFixed(2)),
+        dailyNegative: Number(bucket.settledNeg.toFixed(2)),
+        dailySettled: Number(bucket.settledNet.toFixed(2)),
+        dailyScheduled: isWeekend ? 0 : Number(bucket.projected.toFixed(2)),
+        cumulativeSettled: settledVal,
+        projectedCumulative: projVal,
+        cumulativeReturn: Number((isFuture ? runningProjected : runningSettled).toFixed(2)),
+      };
+    });
   }
 
-  let runningCumulative = new Prisma.Decimal(0);
-  const performanceSeries = filledDates.slice(-45).map((dateStr) => {
-    const bucket = byDate.get(dateStr) || {
-      settled: new Prisma.Decimal(0),
-      projected: new Prisma.Decimal(0),
-    };
-    const dateObj = new Date(`${dateStr}T12:00:00.000Z`);
-    const isWeekend = isWeekendDateInTimezone(dateObj, tz);
-    const netDaily = bucket.settled;
-    runningCumulative = runningCumulative.plus(netDaily).plus(bucket.projected);
-    return {
-      date: dateStr,
-      label: dateStr.slice(5),
-      isWeekend,
-      dailySettled: Number(netDaily.toFixed(2)),
-      dailyScheduled: isWeekend ? 0 : Number(bucket.projected.toFixed(2)),
-      cumulativeReturn: Number(runningCumulative.toFixed(2)),
-    };
-  });
+  const nextScheduledDate = pendingSchedules[0]?.scheduledDate
+    ? pendingSchedules[0].scheduledDate.toISOString()
+    : null;
 
   const available = wallet?.availableBalance ?? new Prisma.Decimal(0);
   const rawProfit = wallet?.availableProfit ?? new Prisma.Decimal(0);
@@ -1268,6 +1367,7 @@ export async function getUserInvestmentPortfolioSummary(prisma: PrismaClient, us
   return {
     isWeekendNow: weekendNow,
     businessTimezone: tz,
+    nextScheduledDate,
     investedCapital: investedCapital.toFixed(2),
     todayYieldAllocation: todayYieldAllocation.toFixed(2),
     totalAccumulatedEarnings: totalAccumulatedEarnings.toFixed(2),
