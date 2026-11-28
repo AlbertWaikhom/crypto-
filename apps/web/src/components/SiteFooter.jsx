@@ -9,7 +9,7 @@ import { Button } from '@navrix/ui';
 import styles from './site-footer.module.css';
 
 const PORTAL_NAV_LINKS = [
-  { href: '/investments', label: 'Vault Plans', role: 'USDT Yields' },
+  { href: '/investments', label: 'Investment Plans', role: 'Period Yields' },
   { href: '/deposit', label: 'BEP-20 Deposit', role: '12-Block SLA' },
   { href: '/withdraw', label: 'Withdrawals', role: 'Escrow Lock' },
   { href: '/referrals', label: 'Refer & Earn', role: '10 Levels' },

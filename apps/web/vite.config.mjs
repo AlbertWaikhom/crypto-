@@ -22,6 +22,24 @@ export default defineConfig({
       'next/dynamic': path.resolve(__dirname, './src/compat/dynamic.jsx'),
     },
   },
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (id.includes('node_modules')) {
+            if (id.includes('lightweight-charts')) return 'vendor-market';
+            if (id.includes('recharts') || id.includes('d3-')) return 'vendor-charts';
+            if (id.includes('framer-motion')) return 'vendor-motion';
+            if (id.includes('lucide-react')) return 'vendor-icons';
+            if (id.includes('@tanstack/react-query') || id.includes('zustand')) return 'vendor-state';
+            if (id.includes('react-router-dom') || id.includes('react-dom') || id.includes('/react/')) {
+              return 'vendor-react';
+            }
+          }
+        },
+      },
+    },
+  },
   define: {
     'process.env.NEXT_PUBLIC_API_URL': JSON.stringify('/api/v1'),
     'process.env.NEXT_PUBLIC_ADMIN_URL': JSON.stringify(''),

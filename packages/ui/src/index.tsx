@@ -116,7 +116,7 @@ export function StatusBadge({ status, className }: StatusBadgeProps) {
     ].includes(normalized)
   ) {
     palette = 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35';
-  } else if (['MATURED', 'VAULT_ALLOCATION'].includes(normalized)) {
+  } else if (['MATURED', 'VAULT_ALLOCATION', 'PROCESSING'].includes(normalized)) {
     palette = 'bg-sky-500/15 text-sky-300 border-sky-500/35';
   } else if (
     [
@@ -125,7 +125,6 @@ export function StatusBadge({ status, className }: StatusBadgeProps) {
       'UNDER_REVIEW',
       'BLOCKCHAIN_DETECTED',
       'PENDING_REVIEW',
-      'PROCESSING',
       'PENDING',
       'CONFIRMING',
       'PENDING_VERIFICATION',
@@ -160,6 +159,44 @@ export function StatusBadge({ status, className }: StatusBadgeProps) {
       )}
     >
       {normalized.replace(/_/g, ' ')}
+    </span>
+  );
+}
+
+export function WithdrawalStatusBadge({ status, className }: StatusBadgeProps) {
+  const normalized = (status || '').toUpperCase();
+  let palette = 'bg-slate-500/15 text-slate-300 border-slate-500/30';
+  let label = normalized.replace(/_/g, ' ');
+
+  if (normalized === 'COMPLETED') {
+    palette = 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35';
+    label = 'Completed';
+  } else if (normalized === 'PROCESSING') {
+    palette = 'bg-sky-500/15 text-sky-300 border-sky-500/35';
+    label = 'Processing';
+  } else if (normalized === 'APPROVED') {
+    palette = 'bg-sky-500/15 text-sky-300 border-sky-500/35';
+    label = 'Approved · Queued';
+  } else if (normalized === 'PENDING_REVIEW') {
+    palette = 'bg-amber-500/15 text-amber-300 border-amber-500/35';
+    label = 'Pending Review';
+  } else if (normalized === 'REJECTED') {
+    palette = 'bg-rose-500/15 text-rose-300 border-rose-500/35';
+    label = 'Rejected';
+  } else if (normalized === 'FAILED') {
+    palette = 'bg-rose-500/15 text-rose-300 border-rose-500/35';
+    label = 'Failed';
+  }
+
+  return (
+    <span
+      className={cn(
+        'inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11px] font-semibold tracking-tight whitespace-nowrap',
+        palette,
+        className,
+      )}
+    >
+      {label}
     </span>
   );
 }

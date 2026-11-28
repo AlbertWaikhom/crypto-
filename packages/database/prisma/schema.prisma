@@ -237,18 +237,19 @@ model ComplianceProfile {
 }
 
 model Wallet {
-  id                String        @id @default(uuid()) @db.Char(36)
-  userId            String        @map("user_id") @db.Char(36)
-  asset             String        @default("USDT") @db.VarChar(16)
-  availableBalance  Decimal       @default(0) @map("available_balance") @db.Decimal(24, 8)
-  availableProfit   Decimal       @default(0) @map("available_profit") @db.Decimal(24, 8)
-  lockedBalance     Decimal       @default(0) @map("locked_balance") @db.Decimal(24, 8)
-  lockedProfit      Decimal       @default(0) @map("locked_profit") @db.Decimal(24, 8)
-  investedBalance   Decimal       @default(0) @map("invested_balance") @db.Decimal(24, 8)
-  pendingWithdrawal Decimal       @default(0) @map("pending_withdrawal") @db.Decimal(24, 8)
-  version           Int           @default(1)
-  createdAt         DateTime      @default(now()) @map("created_at")
-  updatedAt         DateTime      @updatedAt @map("updated_at")
+  id                    String        @id @default(uuid()) @db.Char(36)
+  userId                String        @map("user_id") @db.Char(36)
+  asset                 String        @default("USDT") @db.VarChar(16)
+  availableBalance      Decimal       @default(0) @map("available_balance") @db.Decimal(24, 8)
+  availableProfit       Decimal       @default(0) @map("available_profit") @db.Decimal(24, 8)
+  profitAdjustmentCarry Decimal       @default(0) @map("profit_adjustment_carry") @db.Decimal(24, 8)
+  lockedBalance         Decimal       @default(0) @map("locked_balance") @db.Decimal(24, 8)
+  lockedProfit          Decimal       @default(0) @map("locked_profit") @db.Decimal(24, 8)
+  investedBalance       Decimal       @default(0) @map("invested_balance") @db.Decimal(24, 8)
+  pendingWithdrawal     Decimal       @default(0) @map("pending_withdrawal") @db.Decimal(24, 8)
+  version               Int           @default(1)
+  createdAt             DateTime      @default(now()) @map("created_at")
+  updatedAt             DateTime      @updatedAt @map("updated_at")
 
   user              User          @relation(fields: [userId], references: [id], onDelete: Restrict)
   ledgerEntries     LedgerEntry[]
@@ -281,6 +282,7 @@ model LedgerEntry {
   referralCommission ReferralCommission?
 
   @@index([userId, createdAt])
+  @@index([userId, transactionType, createdAt])
   @@index([referenceType, referenceId])
   @@index([transactionType, createdAt])
   @@index([createdAt])
@@ -393,6 +395,10 @@ model InvestmentPlan {
   description            String?                  @db.VarChar(500)
   interestModel          InterestCalculationModel @map("interest_model")
   interestRate           Decimal                  @map("interest_rate") @db.Decimal(12, 4)
+  totalReturnRate        Decimal                  @default(0) @map("total_return_rate") @db.Decimal(12, 4)
+  autoYieldEnabled       Boolean                  @default(true) @map("auto_yield_enabled")
+  yieldSchedule          String                   @default("WEEKDAYS_ONLY") @map("yield_schedule") @db.VarChar(24)
+  dailyYieldScheduleJson Json?                    @map("daily_yield_schedule_json")
   indicativeMinRate      Decimal?                 @map("indicative_min_rate") @db.Decimal(12, 4)
   indicativeMaxRate      Decimal?                 @map("indicative_max_rate") @db.Decimal(12, 4)
   maxCumulativeYieldRate Decimal?                 @map("max_cumulative_yield_rate") @db.Decimal(12, 4)
@@ -402,7 +408,7 @@ model InvestmentPlan {
   maxAmount              Decimal                  @map("max_amount") @db.Decimal(24, 8)
   supportedAssets        String                   @default("USDT") @map("supported_assets") @db.VarChar(120)
   supportedNetworks      String                   @default("BNB_SMART_CHAIN") @map("supported_networks") @db.VarChar(120)
-  yieldCreditPolicy      String                   @default("ADMIN_MANUAL") @map("yield_credit_policy") @db.VarChar(48)
+  yieldCreditPolicy      String                   @default("AUTO_DAILY") @map("yield_credit_policy") @db.VarChar(48)
   minProfitWithdrawal    Decimal?                 @map("min_profit_withdrawal") @db.Decimal(24, 8)
   termsText              String?                  @map("terms_text") @db.Text
   startDate              DateTime?                @map("start_date")
@@ -430,9 +436,18 @@ model Investment {
   maturityDate             DateTime                 @map("maturity_date")
   interestModel            InterestCalculationModel @map("interest_model")
   interestRate             Decimal                  @map("interest_rate") @db.Decimal(12, 4)
+  totalReturnRate          Decimal                  @default(0) @map("total_return_rate") @db.Decimal(12, 4)
+  expectedTotalReturn      Decimal                  @default(0) @map("expected_total_return") @db.Decimal(24, 8)
   interestAmount           Decimal                  @default(0) @map("interest_amount") @db.Decimal(24, 8)
+  accruedYieldNet          Decimal                  @default(0) @map("accrued_yield_net") @db.Decimal(24, 8)
+  settledEarnings          Decimal                  @default(0) @map("settled_earnings") @db.Decimal(24, 8)
+  lastYieldDay             Int                      @default(0) @map("last_yield_day")
+  nextYieldAt              DateTime?                @map("next_yield_at")
+  autoYieldEnabled         Boolean                  @default(true) @map("auto_yield_enabled")
+  yieldSchedule            String                   @default("WEEKDAYS_ONLY") @map("yield_schedule") @db.VarChar(24)
   status                   InvestmentStatus         @default(ACTIVE)
   maturedAt                DateTime?                @map("matured_at")
+  maturitySettledAt        DateTime?                @map("maturity_settled_at")
   principalReleasedAt      DateTime?                @map("principal_released_at")
   principalReleaseLedgerId String?                  @map("principal_release_ledger_id") @db.VarChar(64)
   termsSnapshot            Json?                    @map("terms_snapshot")
@@ -445,14 +460,43 @@ model Investment {
   deposit                  Deposit?                 @relation(fields: [depositId], references: [id], onDelete: Restrict)
   plan                     InvestmentPlan?          @relation(fields: [planId], references: [id], onDelete: SetNull)
   interestRecords          InterestRecord[]
+  dailySchedules           InvestmentDailySchedule[]
   referralCommissions      ReferralCommission[]
 
   @@index([userId, status])
+  @@index([userId, status, maturityDate])
   @@index([userId, createdAt])
   @@index([status, createdAt])
+  @@index([status, nextYieldAt])
   @@index([createdAt])
   @@index([maturityDate])
   @@map("investments")
+}
+
+model InvestmentDailySchedule {
+  id               String          @id @default(uuid()) @db.Char(36)
+  investmentId     String          @map("investment_id") @db.Char(36)
+  dayNumber        Int             @map("day_number")
+  scheduledDate    DateTime        @map("scheduled_date")
+  periodKey        String          @map("period_key") @db.VarChar(64)
+  scheduledRate    Decimal         @map("scheduled_rate") @db.Decimal(12, 4)
+  scheduledAmount  Decimal         @map("scheduled_amount") @db.Decimal(24, 8)
+  entryType        String          @default("SCHEDULED_ALLOCATION") @map("entry_type") @db.VarChar(32)
+  status           String          @default("PENDING") @db.VarChar(24)
+  settledAt        DateTime?       @map("settled_at")
+  attempts         Int             @default(0)
+  errorMessage     String?         @map("error_message") @db.VarChar(500)
+  createdAt        DateTime        @default(now()) @map("created_at")
+  updatedAt        DateTime        @updatedAt @map("updated_at")
+
+  investment       Investment      @relation(fields: [investmentId], references: [id], onDelete: Cascade)
+  interestRecord   InterestRecord?
+
+  @@unique([investmentId, dayNumber])
+  @@unique([investmentId, periodKey])
+  @@index([investmentId, status, scheduledDate])
+  @@index([status, scheduledDate])
+  @@map("investment_daily_schedules")
 }
 
 model InterestRecord {
@@ -460,7 +504,11 @@ model InterestRecord {
   interestUid       String                   @unique @map("interest_uid") @db.VarChar(40)
   investmentId      String                   @map("investment_id") @db.Char(36)
   userId            String                   @map("user_id") @db.Char(36)
+  scheduleId        String?                  @unique @map("schedule_id") @db.Char(36)
   periodKey         String                   @map("period_key") @db.VarChar(64)
+  dayNumber         Int?                     @map("day_number")
+  entryType         String                   @default("SCHEDULED_ALLOCATION") @map("entry_type") @db.VarChar(32)
+  isAutomated       Boolean                  @default(true) @map("is_automated")
   calculationModel  InterestCalculationModel @map("calculation_model")
   rateApplied       Decimal                  @map("rate_applied") @db.Decimal(12, 4)
   principalSnapshot Decimal                  @map("principal_snapshot") @db.Decimal(24, 8)
@@ -468,6 +516,7 @@ model InterestRecord {
   ledgerEntryId     String?                  @unique @map("ledger_entry_id") @db.Char(36)
   status            String                   @default("CREDITED") @db.VarChar(24)
   description       String?                  @db.VarChar(300)
+  adjustmentReason  String?                  @map("adjustment_reason") @db.VarChar(500)
   createdById       String?                  @map("created_by_id") @db.Char(36)
   creditedAt        DateTime                 @default(now()) @map("credited_at")
   createdAt         DateTime                 @default(now()) @map("created_at")
@@ -475,11 +524,32 @@ model InterestRecord {
   investment        Investment               @relation(fields: [investmentId], references: [id], onDelete: Restrict)
   user              User                     @relation(fields: [userId], references: [id], onDelete: Restrict)
   ledgerEntry       LedgerEntry?             @relation(fields: [ledgerEntryId], references: [id], onDelete: Restrict)
+  schedule          InvestmentDailySchedule? @relation(fields: [scheduleId], references: [id], onDelete: SetNull)
 
   @@unique([investmentId, periodKey])
   @@index([userId, creditedAt])
+  @@index([userId, status, creditedAt])
   @@index([creditedAt])
   @@map("interest_records")
+}
+
+model YieldJobRun {
+  id                    String    @id @default(uuid()) @db.Char(36)
+  runUid                String    @unique @map("run_uid") @db.VarChar(40)
+  triggerType           String    @map("trigger_type") @db.VarChar(32)
+  status                String    @default("RUNNING") @db.VarChar(24)
+  processedCount        Int       @default(0) @map("processed_count")
+  settledCount          Int       @default(0) @map("settled_count")
+  failedCount           Int       @default(0) @map("failed_count")
+  maturedCount          Int       @default(0) @map("matured_count")
+  totalYieldDistributed Decimal   @default(0) @map("total_yield_distributed") @db.Decimal(24, 8)
+  errorSummary          String?   @map("error_summary") @db.Text
+  triggeredById         String?   @map("triggered_by_id") @db.Char(36)
+  startedAt             DateTime  @default(now()) @map("started_at")
+  completedAt           DateTime? @map("completed_at")
+
+  @@index([status, startedAt])
+  @@map("yield_job_runs")
 }
 
 model Withdrawal {
@@ -488,6 +558,7 @@ model Withdrawal {
   userId             String                 @map("user_id") @db.Char(36)
   amount             Decimal                @db.Decimal(24, 8)
   feeAmount          Decimal                @default(0) @map("fee_amount") @db.Decimal(24, 8)
+  networkFee         Decimal                @default(0) @map("network_fee") @db.Decimal(24, 8)
   netAmount          Decimal                @map("net_amount") @db.Decimal(24, 8)
   asset              String                 @default("USDT") @db.VarChar(16)
   network            String                 @default("BNB_SMART_CHAIN") @db.VarChar(32)
@@ -508,6 +579,8 @@ model Withdrawal {
   blockchainTx       BlockchainTransaction?
 
   @@index([userId, status])
+  @@index([userId, status, createdAt])
+  @@index([userId, sourceBucket, createdAt])
   @@index([userId, createdAt])
   @@index([status, createdAt])
   @@index([createdAt])

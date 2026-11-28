@@ -4,6 +4,15 @@ import * as React from 'react';
 import { LogOut, X, Loader2, ShieldAlert } from 'lucide-react';
 import styles from './SignOutConfirmModal.module.css';
 
+/**
+ * @param {{
+ *   isOpen: boolean;
+ *   onExit: () => void;
+ *   onDeny: () => void;
+ *   user?: Record<string, any> | null;
+ *   isExiting?: boolean;
+ * }} props
+ */
 export function SignOutConfirmModal({ isOpen, onExit, onDeny, user = null, isExiting = false }) {
   // Close on Escape key
   React.useEffect(() => {

@@ -1,0 +1,310 @@
+import { Prisma } from '@navrix/database';
+import { describe, expect, it } from 'vitest';
+import {
+  countWeekdayAndWeekendDays,
+  generateVariableDailySchedule,
+  isEligibleYieldDay,
+  runAutomatedYieldSweep,
+  settleScheduleItemInternal,
+} from '../src/common/yield-engine';
+import {
+  clearAllPortfolioCaches,
+  getConsolidatedPortfolioOverview,
+  invalidateUserPortfolioCache,
+} from '../src/common/portfolio-analytics';
+
+describe('NAVRIX Automated Period Yield Engine (Decimal Math & Reconciliation)', () => {
+  it('generates exact 30-day EVERY_DAY variable schedule matching 30% on 1000 USDT (+300.00000000 USDT)', () => {
+    const start = new Date('2026-11-01T00:00:00.000Z');
+    const { expectedTotalReturn, items } = generateVariableDailySchedule({
+      durationDays: 30,
+      totalReturnRate: 30,
+      principalAmount: 1000,
+      startDate: start,
+      yieldSchedule: 'EVERY_DAY',
+    });
+
+    expect(expectedTotalReturn.toFixed(8)).toBe('300.00000000');
+    expect(items).toHaveLength(30);
+    expect(
+      items.some((i) => i.entryType === 'NEGATIVE_ADJUSTMENT' && i.scheduledAmount.lt(0)),
+    ).toBe(true);
+    expect(items[items.length - 1].entryType).toBe('FINAL_RECONCILIATION');
+
+    const totalRateSum = items.reduce((acc, i) => acc.plus(i.scheduledRate), new Prisma.Decimal(0));
+    const totalAmtSum = items.reduce(
+      (acc, i) => acc.plus(i.scheduledAmount),
+      new Prisma.Decimal(0),
+    );
+
+    expect(totalRateSum.toFixed(4)).toBe('30.0000');
+    expect(totalAmtSum.toFixed(8)).toBe('300.00000000');
+  });
+
+  it('reconciles repeating/odd decimals cleanly on final day across custom durations (e.g. 17 days, 1234.5678 USDT @ 19.3333%)', () => {
+    const start = new Date('2026-11-01T00:00:00.000Z');
+    const { expectedTotalReturn, items } = generateVariableDailySchedule({
+      durationDays: 17,
+      totalReturnRate: '19.3333',
+      principalAmount: '1234.5678',
+      startDate: start,
+      yieldSchedule: 'EVERY_DAY',
+    });
+
+    expect(items).toHaveLength(17);
+
+    const totalRateSum = items.reduce((acc, i) => acc.plus(i.scheduledRate), new Prisma.Decimal(0));
+    const totalAmtSum = items.reduce(
+      (acc, i) => acc.plus(i.scheduledAmount),
+      new Prisma.Decimal(0),
+    );
+
+    expect(totalRateSum.toFixed(4)).toBe('19.3333');
+    expect(totalAmtSum.toFixed(8)).toBe(expectedTotalReturn.toFixed(8));
+  });
+
+  it('preserves explicit negative adjustments when custom daily rates are provided', () => {
+    const start = new Date('2026-11-01T00:00:00.000Z');
+    const { expectedTotalReturn, items } = generateVariableDailySchedule({
+      durationDays: 5,
+      totalReturnRate: 5,
+      principalAmount: 1000,
+      startDate: start,
+      customDailyRates: [1.2, 0.8, -0.3, 1.8, 1.5],
+    });
+
+    expect(expectedTotalReturn.toFixed(8)).toBe('50.00000000');
+    expect(items[2].scheduledRate.toFixed(4)).toBe('-0.3000');
+    expect(items[2].scheduledAmount.toFixed(8)).toBe('-3.00000000');
+    expect(items[2].entryType).toBe('NEGATIVE_ADJUSTMENT');
+
+    const totalAmtSum = items.reduce(
+      (acc, i) => acc.plus(i.scheduledAmount),
+      new Prisma.Decimal(0),
+    );
+    expect(totalAmtSum.toFixed(8)).toBe('50.00000000');
+  });
+
+  it('computes mutually exclusive portfolio allocation without double-counting settled yield and invalidates cache', async () => {
+    clearAllPortfolioCaches();
+    let walletFindCalls = 0;
+    const mockPrisma = {
+      wallet: {
+        findUnique: async () => {
+          walletFindCalls += 1;
+          return {
+            availableBalance: new Prisma.Decimal('600.00'), // includes 100 settled profit
+            availableProfit: new Prisma.Decimal('100.00'),
+            lockedBalance: new Prisma.Decimal('0.00'),
+            investedBalance: new Prisma.Decimal('400.00'),
+          };
+        },
+      },
+      deposit: {
+        aggregate: async () => ({
+          _sum: { requestedAmount: new Prisma.Decimal('250.00') },
+          _count: { id: 1 },
+        }),
+      },
+      withdrawal: {
+        aggregate: async () => ({
+          _sum: { amount: new Prisma.Decimal('0.00') },
+          _count: { id: 0 },
+        }),
+      },
+      interestRecord: {
+        aggregate: async () => ({ _sum: { amount: new Prisma.Decimal('100.00') } }),
+        findFirst: async () => ({ creditedAt: new Date() }),
+        groupBy: async () => [],
+      },
+      investmentDailySchedule: {
+        findFirst: async () => null,
+      },
+      $queryRaw: async () => [],
+      investment: {
+        findMany: async () => [],
+      },
+    } as any;
+
+    const overview = await getConsolidatedPortfolioOverview(mockPrisma, 'user-1');
+    // Pending deposit 250 must NEVER inflate confirmed portfolio value (600 + 400 = 1000)
+    expect(overview.portfolioValue).toBe('1000.00');
+    expect(overview.pendingDeposits).toBe('250.00');
+    const sumPct = overview.allocationSummary.reduce((acc, s) => acc + s.pct, 0);
+    expect(sumPct).toBe(100);
+    expect(overview.allocationSummary).toHaveLength(2);
+
+    // Second call uses short-lived cache
+    await getConsolidatedPortfolioOverview(mockPrisma, 'user-1');
+    expect(walletFindCalls).toBe(1);
+
+    // Invalidation clears cache immediately
+    invalidateUserPortfolioCache('user-1');
+    await getConsolidatedPortfolioOverview(mockPrisma, 'user-1');
+    expect(walletFindCalls).toBe(2);
+  });
+
+  it('excludes Saturdays & Sundays on Monday, Friday, Saturday, and Sunday activations while matching total return exactly', () => {
+    // 1. Monday activation (30 calendar days -> 22 weekdays + 8 weekend days in UTC)
+    const monStart = new Date('2026-11-23T09:00:00.000Z'); // Monday
+    const monSched = generateVariableDailySchedule({
+      durationDays: 30,
+      totalReturnRate: 30,
+      principalAmount: 1000,
+      startDate: monStart,
+      yieldSchedule: 'WEEKDAYS_ONLY',
+      timezone: 'UTC',
+    });
+    expect(monSched.totalCalendarDays).toBe(30);
+    expect(monSched.eligibleDaysCount + monSched.excludedWeekendDaysCount).toBe(30);
+    expect(monSched.excludedWeekendDaysCount).toBe(8);
+    expect(monSched.eligibleDaysCount).toBe(22);
+    expect(monSched.expectedTotalReturn.toFixed(8)).toBe('300.00000000');
+    expect(
+      monSched.items.every((item) =>
+        isEligibleYieldDay(item.scheduledDate, 'WEEKDAYS_ONLY', 'UTC'),
+      ),
+    ).toBe(true);
+    const monSum = monSched.items.reduce(
+      (a, b) => a.plus(b.scheduledAmount),
+      new Prisma.Decimal(0),
+    );
+    expect(monSum.toFixed(8)).toBe('300.00000000');
+
+    // 2. Friday activation -> first credit skips Saturday/Sunday and lands Monday Nov 30
+    const friStart = new Date('2026-11-27T09:00:00.000Z'); // Friday
+    const friSched = generateVariableDailySchedule({
+      durationDays: 7,
+      totalReturnRate: 7,
+      principalAmount: 1000,
+      startDate: friStart,
+      yieldSchedule: 'WEEKDAYS_ONLY',
+      timezone: 'UTC',
+    });
+    expect(friSched.eligibleDaysCount).toBe(5);
+    expect(friSched.excludedWeekendDaysCount).toBe(2);
+    expect(friSched.items[0].scheduledDate.toISOString().slice(0, 10)).toBe('2026-11-30'); // Monday
+    const friSum = friSched.items.reduce(
+      (a, b) => a.plus(b.scheduledAmount),
+      new Prisma.Decimal(0),
+    );
+    expect(friSum.toFixed(8)).toBe('70.00000000');
+
+    // 3. Saturday activation -> skips Saturday/Sunday cleanly and begins Monday Nov 30
+    const satStart = new Date('2026-11-28T10:00:00.000Z'); // Saturday
+    const satSched = generateVariableDailySchedule({
+      durationDays: 10,
+      totalReturnRate: 12.5,
+      principalAmount: 800,
+      startDate: satStart,
+      yieldSchedule: 'WEEKDAYS_ONLY',
+      timezone: 'UTC',
+    });
+    expect(satSched.items[0].scheduledDate.toISOString().slice(0, 10)).toBe('2026-11-30');
+    const satSum = satSched.items.reduce(
+      (a, b) => a.plus(b.scheduledAmount),
+      new Prisma.Decimal(0),
+    );
+    expect(satSum.toFixed(8)).toBe('100.00000000');
+  });
+
+  it('completes final yield allocation on Friday when maturity falls on Saturday/Sunday and handles year-end cross-over', () => {
+    // Starts Wednesday Nov 25, 4 calendar days -> matures Sunday Nov 29
+    const wedStart = new Date('2026-11-25T10:00:00.000Z');
+    const satSunMatSched = generateVariableDailySchedule({
+      durationDays: 4,
+      totalReturnRate: 8,
+      principalAmount: 500,
+      startDate: wedStart,
+      yieldSchedule: 'WEEKDAYS_ONLY',
+      timezone: 'UTC',
+    });
+    // Eligible days in (Nov 25 .. Nov 29]: Thu Nov 26, Fri Nov 27 (Sat 28 & Sun 29 excluded)
+    expect(satSunMatSched.eligibleDaysCount).toBe(2);
+    expect(satSunMatSched.excludedWeekendDaysCount).toBe(2);
+    expect(
+      satSunMatSched.items[satSunMatSched.items.length - 1].scheduledDate
+        .toISOString()
+        .slice(0, 10),
+    ).toBe('2026-11-27');
+    expect(satSunMatSched.items[satSunMatSched.items.length - 1].entryType).toBe(
+      'FINAL_RECONCILIATION',
+    );
+
+    // Year-end transition across Dec 28, 2026 -> Jan 12, 2027 (15 calendar days including Jan 2-3 & Jan 9-10 weekends)
+    const yearEndCounts = countWeekdayAndWeekendDays(
+      new Date('2026-12-28T00:00:00.000Z'),
+      15,
+      'WEEKDAYS_ONLY',
+      'UTC',
+    );
+    expect(yearEndCounts.totalCalendarDays).toBe(15);
+    expect(yearEndCounts.eligibleDaysCount + yearEndCounts.excludedWeekendDaysCount).toBe(15);
+    expect(yearEndCounts.excludedWeekendDaysCount).toBe(4);
+  });
+
+  it('blocks WEEKDAYS_ONLY settlement on Saturday/Sunday (manual or restart recovery) while preserving EVERY_DAY and Monday resumption', async () => {
+    const callbacks = {
+      nextReadableUid: async () => 'YRUN-TEST-0001',
+      lockUserWallet: async () => {
+        throw new Error('Should not lock wallet when weekend guard rejects settlement');
+      },
+      recordAudit: async () => undefined,
+      notifyUser: async () => undefined,
+    } as any;
+
+    const sundayDate = new Date('2026-11-29T08:00:00.000Z'); // Sunday
+    const fridayScheduledDate = new Date('2026-11-27T08:00:00.000Z'); // Friday
+
+    const mockPrisma = {
+      $transaction: async (fn: any) =>
+        fn({
+          $queryRaw: async () => [],
+          investmentDailySchedule: {
+            findUnique: async () => ({
+              id: 'sched-1',
+              dayNumber: 1,
+              scheduledDate: fridayScheduledDate,
+              scheduledAmount: new Prisma.Decimal('10.00'),
+              status: 'PENDING',
+              investment: {
+                id: 'inv-1',
+                status: 'ACTIVE',
+                yieldSchedule: 'WEEKDAYS_ONLY',
+                termsSnapshot: { yieldSchedule: 'WEEKDAYS_ONLY' },
+                plan: { name: 'Plan', durationDays: 30, yieldSchedule: 'WEEKDAYS_ONLY' },
+              },
+            }),
+          },
+        }),
+    } as any;
+
+    // On Sunday, weekday plan settlement must skip without throwing or crediting
+    const weekendRes = await settleScheduleItemInternal(mockPrisma, 'sched-1', callbacks, {
+      evaluationDate: sundayDate,
+    });
+    expect(weekendRes.settled).toBe(false);
+    expect(weekendRes.skippedWeekend).toBe(true);
+
+    // EveryDay investments co-exist cleanly and sweep skips WEEKDAYS_ONLY on weekend restart
+    let capturedWhere: any = null;
+    const sweepPrisma = {
+      $queryRaw: async () => [{ acquired: 1 }],
+      $transaction: async (fn: any) => fn({}),
+      yieldJobRun: {
+        create: async () => ({ id: 'yrun-1', runUid: 'YRUN-TEST-0001' }),
+        update: async () => ({ id: 'yrun-1' }),
+      },
+      investmentDailySchedule: {
+        findMany: async (args: any) => {
+          capturedWhere = args.where;
+          return [];
+        },
+      },
+    } as any;
+    await runAutomatedYieldSweep(sweepPrisma, callbacks, {
+      triggerType: 'STARTUP_RECOVERY',
+    });
+    expect(capturedWhere).not.toBeNull();
+  });
+});

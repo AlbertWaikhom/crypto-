@@ -750,35 +750,37 @@ describe('NAVRIX Live MySQL End-to-End API & Financial Transaction Suite', () =>
       })
       .expect(400);
 
-    // Backdate maturityDate so vault reaches maturity, sweep to MATURED, then release twice idempotently
+    // Backdate maturityDate so vault reaches maturity -> automatic maturity settlement completes & releases principal
     await prisma.investment.update({
       where: { investmentUid: bobVaultInvUid },
       data: { maturityDate: new Date(Date.now() - 3600_000) },
     });
 
-    await request(app.getHttpServer())
+    const sweepRes = await request(app.getHttpServer())
       .post('/api/v1/admin/investments/process-maturities')
       .set('Authorization', `Bearer ${adminToken}`)
       .expect(201);
+    expect(sweepRes.body.data.releasedCount).toBeGreaterThanOrEqual(1);
 
     const maturedInv = await prisma.investment.findUniqueOrThrow({
       where: { investmentUid: bobVaultInvUid },
     });
-    expect(maturedInv.status).toBe('MATURED');
+    expect(maturedInv.status).toBe('COMPLETED');
+    expect(maturedInv.principalReleasedAt).not.toBeNull();
 
-    const rel1 = await request(app.getHttpServer())
-      .post(`/api/v1/admin/investments/${bobVaultInvUid}/release-principal`)
-      .set('Authorization', `Bearer ${adminToken}`)
-      .send({ reason: 'Maturity release E2E' })
-      .expect(201);
-    expect(rel1.body.data.alreadyReleased).toBe(false);
-    expect(rel1.body.data.investment.status).toBe('COMPLETED');
-
+    // Calling release-principal afterwards is idempotent (alreadyReleased: true) -> zero double release
     const rel2 = await request(app.getHttpServer())
       .post(`/api/v1/admin/investments/${bobVaultInvUid}/release-principal`)
       .set('Authorization', `Bearer ${adminToken}`)
       .expect(201);
     expect(rel2.body.data.alreadyReleased).toBe(true);
+
+    // Running process-maturities again never double-credits principal
+    const sweepAgain = await request(app.getHttpServer())
+      .post('/api/v1/admin/investments/process-maturities')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(201);
+    expect(sweepAgain.body.data.releasedCount).toBe(0);
 
     const postReleaseWallet = await request(app.getHttpServer())
       .get('/api/v1/wallet')
@@ -1127,5 +1129,269 @@ describe('NAVRIX Live MySQL End-to-End API & Financial Transaction Suite', () =>
       })
       .expect(200);
     expect((termPdf.body as Buffer).subarray(0, 5).toString('ascii')).toBe('%PDF-');
+  }, 60_000);
+
+  it('15. Dynamic vault plan overview, plan-scoped filtering & duplicate yield period guard', async () => {
+    const overviewAll = await request(app.getHttpServer())
+      .get('/api/v1/admin/investments/plan-overview?planCode=ALL')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(200);
+    expect(Array.isArray(overviewAll.body.data.plans)).toBe(true);
+    expect(overviewAll.body.data.plans.length).toBeGreaterThanOrEqual(1);
+    expect(typeof overviewAll.body.data.overview.totalInvestors).toBe('number');
+    expect(typeof overviewAll.body.data.overview.totalInvestedCapital).toBe('string');
+
+    const firstPlanCode = overviewAll.body.data.plans[0].code;
+    const overviewScoped = await request(app.getHttpServer())
+      .get(`/api/v1/admin/investments/plan-overview?planCode=${encodeURIComponent(firstPlanCode)}`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(200);
+    expect(overviewScoped.body.data.selectedPlanCode).toBe(firstPlanCode.toUpperCase());
+
+    const scopedInvList = await request(app.getHttpServer())
+      .get(
+        `/api/v1/admin/investments?paginated=1&page=1&limit=10&planCode=${encodeURIComponent(firstPlanCode)}`,
+      )
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(200);
+    expect(Array.isArray(scopedInvList.body.data.items)).toBe(true);
+    for (const row of scopedInvList.body.data.items) {
+      expect(row.plan?.code).toBe(firstPlanCode);
+    }
+
+    const scopedInterest = await request(app.getHttpServer())
+      .get(
+        `/api/v1/admin/interest-records?paginated=1&page=1&limit=10&planCode=${encodeURIComponent(firstPlanCode)}`,
+      )
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(200);
+    expect(Array.isArray(scopedInterest.body.data.items)).toBe(true);
+  });
+
+  it('16. Simplified vault creation auto-generates NAVRIX-VLT-XXXX code, validates wallet assets, and keeps code immutable on edit', async () => {
+    const nextCodeRes = await request(app.getHttpServer())
+      .get('/api/v1/admin/investment-plans/next-code')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(200);
+    expect(nextCodeRes.body.data.nextCode).toMatch(/^NAVRIX-VLT-\d{4}$/);
+
+    const assetsRes = await request(app.getHttpServer())
+      .get('/api/v1/admin/investment-plans/wallet-assets')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(200);
+    expect(Array.isArray(assetsRes.body.data.assets)).toBe(true);
+    expect(assetsRes.body.data.defaultAsset).toBeTruthy();
+
+    // Unsupported asset rejected
+    await request(app.getHttpServer())
+      .post('/api/v1/admin/investment-plans')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        name: 'Invalid Asset Vault',
+        durationDays: 30,
+        minAmount: 50,
+        maxAmount: 5000,
+        indicativeMinRate: 2,
+        indicativeMaxRate: 5,
+        minProfitWithdrawal: 20,
+        supportedAssets: 'FAKECOIN',
+        isActive: true,
+      })
+      .expect(400);
+
+    // Simplified creation auto-generates NAVRIX-VLT-XXXX and inherits network
+    const createdAuto = await request(app.getHttpServer())
+      .post('/api/v1/admin/investment-plans')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        name: `Auto Vault ${runHex}`,
+        durationDays: 60,
+        minAmount: 100,
+        maxAmount: 25000,
+        indicativeMinRate: 3,
+        indicativeMaxRate: 7,
+        minProfitWithdrawal: 25,
+        supportedAssets: assetsRes.body.data.defaultAsset,
+        isActive: true,
+      })
+      .expect(201);
+    const autoCode = createdAuto.body.data.code as string;
+    expect(autoCode).toMatch(/^NAVRIX-VLT-\d{4}$/);
+    extraCleanupAuditIds.push(autoCode);
+
+    // Editing keeps code immutable even if caller attempts code change
+    const updatedAuto = await request(app.getHttpServer())
+      .put(`/api/v1/admin/investment-plans/${autoCode}`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        code: 'TAMPERED-CODE',
+        name: `Updated Auto Vault ${runHex}`,
+        durationDays: 60,
+        minAmount: 100,
+        maxAmount: 30000,
+        indicativeMinRate: 3,
+        indicativeMaxRate: 8,
+        minProfitWithdrawal: 25,
+        isActive: true,
+      })
+      .expect(200);
+    expect(updatedAuto.body.data.code).toBe(autoCode);
+    expect(updatedAuto.body.data.name).toBe(`Updated Auto Vault ${runHex}`);
+
+    // Clean up unused plan via hard delete
+    await request(app.getHttpServer())
+      .delete(`/api/v1/admin/investment-plans/${autoCode}?hard=true`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(200);
+  });
+
+  it('17. Revamped Withdrawal Summary, Idempotency Key, Principal Source, CSV Export, PROCESSING -> FAILED Reconciliation', async () => {
+    const danaEmail = `e2e.dana.${runHex}@navrix.local`;
+    const regDana = await request(app.getHttpServer())
+      .post('/api/v1/auth/register')
+      .send({
+        name: 'Dana Withdrawal Tester',
+        email: danaEmail,
+        password: 'NavrixUser2026!',
+        acceptTerms: true,
+      })
+      .expect(201);
+    const danaDb = await prisma.user.findUniqueOrThrow({ where: { email: danaEmail } });
+    extraCleanupUserIds.push(danaDb.id);
+    extraCleanupAuditIds.push(danaDb.publicUid);
+
+    await prisma.user.update({
+      where: { id: danaDb.id },
+      data: {
+        emailVerified: true,
+        payoutWalletAddress: '0x71C7656EC7ab88b098defB751B7401B5f6d8976F',
+      },
+    });
+    await prisma.wallet.upsert({
+      where: { userId_asset: { userId: danaDb.id, asset: 'USDT' } },
+      update: {
+        availableBalance: '250.00000000',
+        availableProfit: '100.00000000',
+      },
+      create: {
+        userId: danaDb.id,
+        asset: 'USDT',
+        availableBalance: '250.00000000',
+        availableProfit: '100.00000000',
+      },
+    });
+
+    const loginDana = await request(app.getHttpServer())
+      .post('/api/v1/auth/login')
+      .send({ email: danaEmail, password: 'NavrixUser2026!' })
+      .expect(200);
+    const danaToken = loginDana.body.data.accessToken as string;
+    void regDana;
+
+    // Verify consolidated summary structure (Earnings=100.00, Principal=150.00)
+    const sumRes = await request(app.getHttpServer())
+      .get('/api/v1/withdrawals/summary')
+      .set('Authorization', `Bearer ${danaToken}`)
+      .expect(200);
+
+    expect(sumRes.body.data.withdrawableEarnings).toBe('100.00');
+    expect(sumRes.body.data.availablePrincipal).toBe('150.00');
+    expect(sumRes.body.data).toHaveProperty('lockedInvestmentCapital');
+    expect(sumRes.body.data).toHaveProperty('pendingWithdrawals');
+    expect(sumRes.body.data).toHaveProperty('minWithdrawal');
+    expect(sumRes.body.data.breakdown).toHaveLength(2);
+
+    // Wrong password challenge returns 401
+    await request(app.getHttpServer())
+      .post('/api/v1/withdrawals')
+      .set('Authorization', `Bearer ${danaToken}`)
+      .send({
+        amount: 50,
+        sourceBucket: 'PRINCIPAL',
+        securityPassword: 'IncorrectPassword99!',
+      })
+      .expect(401);
+
+    // Idempotent PRINCIPAL withdrawal (deducts 50 from principal -> availableProfit stays 100.00)
+    const idemKey = `e2e-wdr-${runHex}`;
+    const wFirst = await request(app.getHttpServer())
+      .post('/api/v1/withdrawals')
+      .set('Authorization', `Bearer ${danaToken}`)
+      .set('Idempotency-Key', idemKey)
+      .send({
+        amount: 50,
+        sourceBucket: 'PRINCIPAL',
+        securityPassword: 'NavrixUser2026!',
+      })
+      .expect(201);
+
+    const wDup = await request(app.getHttpServer())
+      .post('/api/v1/withdrawals')
+      .set('Authorization', `Bearer ${danaToken}`)
+      .set('Idempotency-Key', idemKey)
+      .send({
+        amount: 50,
+        sourceBucket: 'PRINCIPAL',
+        securityPassword: 'NavrixUser2026!',
+      })
+      .expect(201);
+
+    const wUid = wFirst.body.data.withdrawalUid as string;
+    extraCleanupAuditIds.push(wUid);
+    expect(wDup.body.data.withdrawalUid).toBe(wUid);
+    expect(wFirst.body.data.sourceBucket).toBe('PRINCIPAL');
+    expect(Number(wFirst.body.data.profitPortion)).toBe(0);
+
+    const midSummary = await request(app.getHttpServer())
+      .get('/api/v1/withdrawals/summary')
+      .set('Authorization', `Bearer ${danaToken}`)
+      .expect(200);
+    expect(midSummary.body.data.withdrawableEarnings).toBe('100.00');
+    expect(midSummary.body.data.availablePrincipal).toBe('100.00');
+    expect(midSummary.body.data.pendingWithdrawals).toBe('50.00');
+
+    // Detail endpoint includes visual timeline & null explorerUrl before completion
+    const detailRes = await request(app.getHttpServer())
+      .get(`/api/v1/withdrawals/${wUid}`)
+      .set('Authorization', `Bearer ${danaToken}`)
+      .expect(200);
+    expect(Array.isArray(detailRes.body.data.timeline)).toBe(true);
+    expect(detailRes.body.data.explorerUrl).toBeNull();
+
+    // CSV export
+    const csvRes = await request(app.getHttpServer())
+      .get('/api/v1/withdrawals?paginated=1&export=csv&scope=all')
+      .set('Authorization', `Bearer ${danaToken}`)
+      .expect(200);
+    expect(csvRes.text).toContain('Withdrawal ID');
+    expect(csvRes.text).toContain(wUid);
+
+    // Admin transitions PENDING_REVIEW -> APPROVED -> PROCESSING -> FAILED (atomic unlock)
+    await request(app.getHttpServer())
+      .post(`/api/v1/admin/withdrawals/${wUid}/approve`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(201);
+
+    const procRes = await request(app.getHttpServer())
+      .post(`/api/v1/admin/withdrawals/${wUid}/processing`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(201);
+    expect(procRes.body.data.status).toBe('PROCESSING');
+
+    const failRes = await request(app.getHttpServer())
+      .post(`/api/v1/admin/withdrawals/${wUid}/fail`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ reason: 'Simulated BSC RPC timeout before broadcast.' })
+      .expect(201);
+    expect(failRes.body.data.status).toBe('FAILED');
+
+    const afterFailSum = await request(app.getHttpServer())
+      .get('/api/v1/withdrawals/summary')
+      .set('Authorization', `Bearer ${danaToken}`)
+      .expect(200);
+    expect(afterFailSum.body.data.availablePrincipal).toBe('150.00');
+    expect(afterFailSum.body.data.pendingWithdrawals).toBe('0.00');
+
+    await prisma.idempotencyRecord.deleteMany({ where: { userId: danaDb.id } });
   }, 60_000);
 });

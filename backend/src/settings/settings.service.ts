@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { BLOCKCHAIN_DEFAULTS } from '@navrix/config';
 import { BlockchainMode, BlockchainNetwork } from '@navrix/types';
 import { PrismaService } from '../common/prisma.service';
+import { parseWithdrawalFeeConfig, WithdrawalFeeType } from '../common/withdrawal-service';
 
 export interface PlatformRuntimeSettings {
   blockchainMode: BlockchainMode;
@@ -20,6 +21,9 @@ export interface PlatformRuntimeSettings {
   withdrawalsEnabled: boolean;
   maintenanceMode: boolean;
   autoReleaseMaturedPrincipal: boolean;
+  withdrawalFeeType: WithdrawalFeeType;
+  withdrawalFeeValue: number;
+  withdrawalNetworkFee: number;
 }
 
 @Injectable()
@@ -72,7 +76,8 @@ export class SettingsService {
       depositsEnabled: (map.DEPOSITS_ENABLED ?? 'true') === 'true',
       withdrawalsEnabled: (map.WITHDRAWALS_ENABLED ?? 'true') === 'true',
       maintenanceMode: (map.MAINTENANCE_MODE ?? 'false') === 'true',
-      autoReleaseMaturedPrincipal: (map.AUTO_RELEASE_MATURED_PRINCIPAL ?? 'false') === 'true',
+      autoReleaseMaturedPrincipal: (map.AUTO_RELEASE_MATURED_PRINCIPAL ?? 'true') === 'true',
+      ...parseWithdrawalFeeConfig(map),
     };
   }
 

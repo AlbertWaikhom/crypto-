@@ -2,8 +2,23 @@
 
 import * as React from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { CheckCircle2, ExternalLink, LockOpen, Send, XCircle } from 'lucide-react';
-import { Button, CopyButton, EmptyState, formatUsdt, shortenHex, StatusBadge } from '@navrix/ui';
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Clock,
+  ExternalLink,
+  LockOpen,
+  Send,
+  XCircle,
+} from 'lucide-react';
+import {
+  Button,
+  CopyButton,
+  EmptyState,
+  formatUsdt,
+  shortenHex,
+  WithdrawalStatusBadge,
+} from '@navrix/ui';
 import { adminApi, AdminApiError } from '../../../lib/api';
 import {
   buildQueryString,
@@ -17,7 +32,9 @@ interface WithdrawalRow {
   withdrawalUid: string;
   amount: string;
   feeAmount: string;
+  networkFee?: string;
   netAmount: string;
+  sourceBucket?: string;
   asset: string;
   network: string;
   destinationAddress: string;
@@ -61,6 +78,9 @@ export default function AdminWithdrawalsPage() {
 
   const [rejectTarget, setRejectTarget] = React.useState<WithdrawalRow | null>(null);
   const [rejectReason, setRejectReason] = React.useState('');
+
+  const [failTarget, setFailTarget] = React.useState<WithdrawalRow | null>(null);
+  const [failReason, setFailReason] = React.useState('');
 
   const [completeTarget, setCompleteTarget] = React.useState<WithdrawalRow | null>(null);
   const [outboundTxHash, setOutboundTxHash] = React.useState('');
@@ -163,6 +183,47 @@ export default function AdminWithdrawalsPage() {
     },
   });
 
+  const processingMutation = useMutation({
+    mutationFn: (uid: string) =>
+      adminApi(`/admin/withdrawals/${uid}/processing`, { method: 'POST' }),
+    onSuccess: (_, uid) => {
+      setFeedback({
+        type: 'ok',
+        message: `Withdrawal ${uid} marked as PROCESSING (on-chain broadcast in progress).`,
+      });
+      invalidateAll();
+    },
+    onError: (err) => {
+      setFeedback({
+        type: 'err',
+        message: err instanceof AdminApiError ? err.message : 'Unable to mark processing.',
+      });
+    },
+  });
+
+  const failMutation = useMutation({
+    mutationFn: (payload: { uid: string; reason: string }) =>
+      adminApi(`/admin/withdrawals/${payload.uid}/fail`, {
+        method: 'POST',
+        body: JSON.stringify({ reason: payload.reason }),
+      }),
+    onSuccess: (_, vars) => {
+      setFeedback({
+        type: 'ok',
+        message: `Withdrawal ${vars.uid} marked FAILED — balance atomically refunded back to available balance.`,
+      });
+      setFailTarget(null);
+      setFailReason('');
+      invalidateAll();
+    },
+    onError: (err) => {
+      setFeedback({
+        type: 'err',
+        message: err instanceof AdminApiError ? err.message : 'Fail action refused.',
+      });
+    },
+  });
+
   return (
     <div>
       <div className={styles.toolbar}>
@@ -237,6 +298,54 @@ export default function AdminWithdrawalsPage() {
             >
               <LockOpen className="h-4 w-4" />
               Confirm Reject &amp; Unlock
+            </Button>
+          </div>
+        </div>
+      ) : null}
+
+      {failTarget ? (
+        <div className={styles.modalCard}>
+          <div className="flex items-center justify-between gap-2 mb-3">
+            <h2 className="text-base font-bold text-rose-400">
+              Mark Withdrawal Failed &amp; Refund — {failTarget.withdrawalUid} (
+              {formatUsdt(failTarget.amount)} USDT)
+            </h2>
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => {
+                setFailTarget(null);
+                setFailReason('');
+              }}
+            >
+              Cancel
+            </Button>
+          </div>
+          <p className="text-xs opacity-75 mb-3">
+            The backend verifies no confirmed outbound transaction or ledger debit exists before
+            refunding locked USDT back to {failTarget.user.publicUid}&apos;s available balance.
+          </p>
+          <div className="flex flex-col sm:flex-row gap-3">
+            <input
+              type="text"
+              value={failReason}
+              onChange={(e) => setFailReason(e.target.value)}
+              placeholder="Failure cause (e.g. RPC broadcast reverted / gas limit)..."
+              className={styles.input}
+            />
+            <Button
+              variant="danger"
+              isLoading={failMutation.isPending}
+              disabled={failReason.trim().length < 5}
+              onClick={() =>
+                failMutation.mutate({
+                  uid: failTarget.withdrawalUid,
+                  reason: failReason.trim(),
+                })
+              }
+            >
+              <AlertTriangle className="h-4 w-4" />
+              Confirm Fail &amp; Refund
             </Button>
           </div>
         </div>
@@ -338,6 +447,7 @@ export default function AdminWithdrawalsPage() {
             { value: 'PROCESSING', label: 'PROCESSING' },
             { value: 'COMPLETED', label: 'COMPLETED' },
             { value: 'REJECTED', label: 'REJECTED' },
+            { value: 'FAILED', label: 'FAILED' },
           ]}
           sortValue={sort}
           onSortChange={(val) => {
@@ -403,6 +513,14 @@ export default function AdminWithdrawalsPage() {
                       <td className="py-3.5 pr-4 font-mono text-xs">
                         <div className="font-bold">{formatUsdt(w.amount)} USDT</div>
                         <div className="text-emerald-400">Net: {formatUsdt(w.netAmount)} USDT</div>
+                        <div className="text-[10px] opacity-65 font-sans">
+                          Fee: {formatUsdt(w.feeAmount || 0)} ·{' '}
+                          {w.sourceBucket === 'PROFIT'
+                            ? 'Earnings'
+                            : w.sourceBucket === 'PRINCIPAL'
+                              ? 'Principal'
+                              : 'All Available'}
+                        </div>
                       </td>
                       <td className="py-3.5 pr-4 font-mono text-xs">
                         <div className="flex items-center gap-1.5">
@@ -440,7 +558,7 @@ export default function AdminWithdrawalsPage() {
                         )}
                       </td>
                       <td className="py-3.5 pr-4">
-                        <StatusBadge status={w.status} />
+                        <WithdrawalStatusBadge status={w.status} />
                         {w.rejectionReason ? (
                           <div className="mt-1 max-w-[180px] truncate text-[11px] text-rose-400">
                             {w.rejectionReason}
@@ -465,6 +583,7 @@ export default function AdminWithdrawalsPage() {
                                 size="sm"
                                 onClick={() => {
                                   setCompleteTarget(null);
+                                  setFailTarget(null);
                                   setRejectTarget(w);
                                 }}
                               >
@@ -476,26 +595,52 @@ export default function AdminWithdrawalsPage() {
 
                           {w.status === 'APPROVED' || w.status === 'PROCESSING' ? (
                             <>
+                              {w.status === 'APPROVED' ? (
+                                <Button
+                                  variant="ghost"
+                                  size="sm"
+                                  isLoading={processingMutation.isPending}
+                                  onClick={() => processingMutation.mutate(w.withdrawalUid)}
+                                >
+                                  <Clock className="h-3.5 w-3.5" />
+                                  Processing
+                                </Button>
+                              ) : null}
                               <Button
                                 variant="gold"
                                 size="sm"
                                 onClick={() => {
                                   setRejectTarget(null);
+                                  setFailTarget(null);
                                   setCompleteTarget(w);
                                 }}
                               >
                                 <Send className="h-3.5 w-3.5" />
                                 Complete Tx
                               </Button>
+                              {w.status === 'APPROVED' ? (
+                                <Button
+                                  variant="danger"
+                                  size="sm"
+                                  onClick={() => {
+                                    setCompleteTarget(null);
+                                    setFailTarget(null);
+                                    setRejectTarget(w);
+                                  }}
+                                >
+                                  Reject
+                                </Button>
+                              ) : null}
                               <Button
                                 variant="danger"
                                 size="sm"
                                 onClick={() => {
                                   setCompleteTarget(null);
-                                  setRejectTarget(w);
+                                  setRejectTarget(null);
+                                  setFailTarget(w);
                                 }}
                               >
-                                Reject
+                                Fail
                               </Button>
                             </>
                           ) : null}

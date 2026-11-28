@@ -51,24 +51,24 @@ const USER_TUTORIAL_STEPS = [
   },
   {
     id: 'vault-plans',
-    title: 'Vault Plans & Capital Staking',
-    subtitle: 'Automated quantitative strategy allocations',
+    title: 'Investment Plans & My Investments',
+    subtitle: 'Automated period-based return allocations',
     description:
-      'Explore our audited quantitative investment plans. Stake USDT into Botxp Semi-Auto, ARB24x5 Hedge, or Novex Pooled Capital with automated daily yield accrual.',
+      'Explore period-based investment plans with automated daily yield allocations and scheduled adjustments reconciled upon maturity.',
     targetSelector: '[data-tour="dock-investments"], [data-tour="nav-investments"]',
     fallbackRoute: '/investments',
-    highlightHint: 'Navigation · Vault Plans',
+    highlightHint: 'Navigation · Investment Plans',
     icon: TrendingUp,
   },
   {
     id: 'yield-credits',
-    title: 'Daily Yield Accruals',
-    subtitle: 'Mathematical returns credited directly to your balance',
+    title: 'Yield History & Performance',
+    subtitle: 'Automated daily allocations recorded on our double-entry ledger',
     description:
-      'Monitor every periodic yield credit in the Yield Ledger. Earnings are deposited directly into your available balance without manual lockups or hidden deductions.',
+      'Monitor every scheduled daily yield allocation and adjustment in Yield History. Settled earnings are tracked clearly in your Available Balance.',
     targetSelector: '[data-tour="nav-yield"], [data-tour="dock-investments"]',
     fallbackRoute: '/interest-history',
-    highlightHint: 'Navigation · Yield Credits',
+    highlightHint: 'Navigation · Yield History',
     icon: Coins,
   },
   {
@@ -165,13 +165,13 @@ const ADMIN_TUTORIAL_STEPS = [
   },
   {
     id: 'admin-investments',
-    title: 'Investment Vaults & Yield Engine',
-    subtitle: 'Portfolio monitoring and automated interest distribution',
+    title: 'Investment Plans & Automated Yield',
+    subtitle: 'Portfolio monitoring and scheduled yield engine',
     description:
-      'Inspect all active customer vault plans. Run the daily yield calculation engine, review interest credits, and update quantitative plan APR parameters.',
+      'Configure period-based investment plans, monitor liabilities vs available funding, and inspect automated daily yield scheduler logs.',
     targetSelector: '[data-tour="admin-investments"], [data-tour="admin-nav-investments"]',
     fallbackRoute: '/admin/investments',
-    highlightHint: 'Treasury Ops · Investments & Interest',
+    highlightHint: 'Treasury Ops · Automated Yield',
     icon: TrendingUp,
   },
   {
@@ -187,13 +187,13 @@ const ADMIN_TUTORIAL_STEPS = [
   },
   {
     id: 'admin-settings',
-    title: 'Governance, System Params & Tutorial Settings',
-    subtitle: 'Global parameters, circuit breakers and tutorial controls',
+    title: 'Unified Admin Settings & Governance',
+    subtitle: 'Admin assignments, wallets, vaults, runtime limits & tutorial controls',
     description:
-      'Configure minimum/maximum deposit thresholds, review SLAs, toggle emergency circuit breakers, and review or customize admin and user tutorial settings.',
+      'Manage admin staff roles, receiving wallet addresses, investment vault plans, deposit/withdrawal bounds, and operator tutorial settings from one unified console.',
     targetSelector: '[data-tour="admin-settings"], [data-tour="admin-nav-settings"]',
     fallbackRoute: '/admin/settings',
-    highlightHint: 'Governance · System Params',
+    highlightHint: 'Governance · Settings',
     icon: Settings,
   },
 ];

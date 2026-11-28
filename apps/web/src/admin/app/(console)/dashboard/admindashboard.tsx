@@ -306,38 +306,40 @@ export default function AdminDashboardPage() {
             </div>
           ) : (
             <div className={styles.barCanvas}>
-              <ResponsiveContainer width="100%" height={195}>
-                <BarChart data={volumeBars} margin={{ top: 6, right: 6, left: -16, bottom: 0 }}>
-                  <CartesianGrid
-                    strokeDasharray="3 3"
-                    vertical={false}
-                    stroke="rgba(148, 163, 184, 0.1)"
-                  />
-                  <XAxis
-                    dataKey="name"
-                    stroke="#94a3b8"
-                    fontSize={11}
-                    tickLine={false}
-                    axisLine={false}
-                  />
-                  <YAxis stroke="#64748b" fontSize={10} tickLine={false} axisLine={false} />
-                  <Tooltip
-                    cursor={{ fill: 'rgba(148, 163, 184, 0.06)' }}
-                    contentStyle={{
-                      backgroundColor: 'rgba(11, 17, 32, 0.96)',
-                      borderColor: 'rgba(245, 184, 46, 0.35)',
-                      borderRadius: '10px',
-                      fontSize: '11px',
-                    }}
-                    formatter={(val: number) => [`${formatUsdt(val)} USDT`, 'Volume']}
-                  />
-                  <Bar dataKey="amount" radius={[8, 8, 3, 3]} maxBarSize={52}>
-                    {volumeBars.map((entry) => (
-                      <Cell key={entry.name} fill={entry.color} />
-                    ))}
-                  </Bar>
-                </BarChart>
-              </ResponsiveContainer>
+              <div style={{ position: 'absolute', inset: 0 }}>
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart data={volumeBars} margin={{ top: 6, right: 6, left: -16, bottom: 0 }}>
+                    <CartesianGrid
+                      strokeDasharray="3 3"
+                      vertical={false}
+                      stroke="rgba(148, 163, 184, 0.1)"
+                    />
+                    <XAxis
+                      dataKey="name"
+                      stroke="#94a3b8"
+                      fontSize={11}
+                      tickLine={false}
+                      axisLine={false}
+                    />
+                    <YAxis stroke="#64748b" fontSize={10} tickLine={false} axisLine={false} />
+                    <Tooltip
+                      cursor={{ fill: 'rgba(148, 163, 184, 0.06)' }}
+                      contentStyle={{
+                        backgroundColor: 'rgba(11, 17, 32, 0.96)',
+                        borderColor: 'rgba(245, 184, 46, 0.35)',
+                        borderRadius: '10px',
+                        fontSize: '11px',
+                      }}
+                      formatter={(val: number) => [`${formatUsdt(val)} USDT`, 'Volume']}
+                    />
+                    <Bar dataKey="amount" radius={[8, 8, 3, 3]} maxBarSize={52}>
+                      {volumeBars.map((entry) => (
+                        <Cell key={entry.name} fill={entry.color} />
+                      ))}
+                    </Bar>
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
             </div>
           )}
         </SpotlightCard>

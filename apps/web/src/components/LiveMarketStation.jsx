@@ -500,11 +500,11 @@ export function LiveMarketStation() {
           <div className={styles.titleArea}>
             <div className={styles.stationTitle}>
               Real-Time Global Market Station
-              <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-amber-400/10 border border-amber-400/20 text-amber-300 hidden sm:inline-block">
-                Japanese Candlestick WebSocket
+              <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-amber-400/10 border border-amber-400/20 text-amber-300 hidden xl:inline-block">
+                Candlestick WS
               </span>
             </div>
-            <div className={styles.stationSub}>
+            <div className={`${styles.stationSub} hidden 2xl:block`}>
               Live Japanese Candlestick telemetry & ticking order book streamed directly from
               Binance Spot.
             </div>
@@ -533,7 +533,7 @@ export function LiveMarketStation() {
       </div>
 
       {/* Symbol Tabs & Timeframe Selector Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
+      <div className="flex flex-wrap items-center justify-between gap-2 mb-2 shrink-0">
         {/* Symbol Selection Tabs */}
         <div className={styles.symbolTabs}>
           {activeSymbols.map((item) => {
@@ -605,16 +605,16 @@ export function LiveMarketStation() {
         {/* Metric 2: 24h High / Low */}
         <div className={styles.metricBox}>
           <div className={styles.metricLabel}>24h High / Low</div>
-          <div className="flex items-baseline justify-between gap-2 mt-1">
-            <div>
-              <span className="text-[10px] text-slate-400 block">HIGH</span>
-              <span className="text-xs sm:text-sm font-mono font-bold text-emerald-400">
+          <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5 mt-0.5">
+            <div className="min-w-0">
+              <span className="text-[9px] text-slate-400 mr-1">H</span>
+              <span className="text-[11px] font-mono font-bold text-emerald-400 whitespace-nowrap">
                 ${formatPrice(ticker.high)}
               </span>
             </div>
-            <div className="text-right">
-              <span className="text-[10px] text-slate-400 block">LOW</span>
-              <span className="text-xs sm:text-sm font-mono font-bold text-rose-400">
+            <div className="min-w-0">
+              <span className="text-[9px] text-slate-400 mr-1">L</span>
+              <span className="text-[11px] font-mono font-bold text-rose-400 whitespace-nowrap">
                 ${formatPrice(ticker.low)}
               </span>
             </div>
@@ -624,7 +624,7 @@ export function LiveMarketStation() {
         {/* Metric 3: 24h Base Volume */}
         <div className={styles.metricBox}>
           <div className={styles.metricLabel}>24h Volume ({currentSymbol.baseAsset})</div>
-          <div className="mt-1 font-mono text-sm sm:text-base font-bold text-slate-200">
+          <div className="mt-0.5 font-mono text-xs sm:text-[13px] font-bold text-slate-200 truncate">
             {formatPrice(ticker.volume, 2, 2)} {currentSymbol.baseAsset}
           </div>
         </div>
@@ -632,7 +632,7 @@ export function LiveMarketStation() {
         {/* Metric 4: 24h Quote Turnover */}
         <div className={styles.metricBox}>
           <div className={styles.metricLabel}>24h Turnover (USDT)</div>
-          <div className="mt-1 font-mono text-sm sm:text-base font-bold text-amber-300">
+          <div className="mt-0.5 font-mono text-xs sm:text-[13px] font-bold text-amber-300 truncate">
             ${ticker.quoteVolume ? (ticker.quoteVolume / 1000000).toFixed(2) : '0.00'}M USDT
           </div>
         </div>

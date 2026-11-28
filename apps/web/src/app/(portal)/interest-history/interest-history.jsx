@@ -11,6 +11,14 @@ import {
 } from '../../../components/TableControls';
 import styles from './interest-history.module.css';
 
+function formatEntryTypeLabel(record) {
+  const t = String(record.entryType || '');
+  if (t === 'ADMIN_ADJUSTMENT') return 'Authorized Adjustment';
+  if (t === 'FINAL_RECONCILIATION') return 'Final Reconciliation';
+  if (t === 'NEGATIVE_ADJUSTMENT' || Number(record.amount) < 0) return 'Scheduled Adjustment';
+  return 'Daily Allocation';
+}
+
 export default function InterestHistoryPage() {
   const [page, setPage] = React.useState(1);
   const [limit, setLimit] = React.useState(10);
@@ -48,10 +56,11 @@ export default function InterestHistoryPage() {
   return (
     <div>
       <div className="mb-4 sm:mb-6">
-        <h1 className="text-xl sm:text-2xl font-extrabold">Interest &amp; Yield History</h1>
+        <h1 className="text-xl sm:text-2xl font-extrabold">Yield History</h1>
         <p className="mt-0.5 text-xs sm:text-sm opacity-70">
-          Every yield credit generates a dedicated ledger entry and is protected against duplicate
-          period payouts.
+          Permanent transaction ledger of scheduled daily yield allocations, negative adjustments,
+          and final maturity reconciliations. Yield credits for Monday–Friday plans exclude
+          Saturdays and Sundays.
         </p>
       </div>
 
@@ -62,17 +71,17 @@ export default function InterestHistoryPage() {
             setSearch(val);
             setPage(1);
           }}
-          searchPlaceholder="Search INT-ID, INV-ID, or period key..."
+          searchPlaceholder="Search INT-ID, INV-ID, or DAY-001..."
           sortValue={sort}
           onSortChange={(val) => {
             setSort(val);
             setPage(1);
           }}
           sortOptions={[
-            { value: 'creditedAt:desc', label: 'Newest Credited' },
-            { value: 'creditedAt:asc', label: 'Oldest Credited' },
-            { value: 'amount:desc', label: 'Highest Yield' },
-            { value: 'amount:asc', label: 'Lowest Yield' },
+            { value: 'creditedAt:desc', label: 'Newest First' },
+            { value: 'creditedAt:asc', label: 'Oldest First' },
+            { value: 'amount:desc', label: 'Highest Allocation' },
+            { value: 'amount:asc', label: 'Lowest / Adjustments' },
           ]}
           pdfConfig={{
             endpoint: '/investments/interest-history',
@@ -89,81 +98,117 @@ export default function InterestHistoryPage() {
 
         {records.length === 0 ? (
           <EmptyState
-            title="No Interest Records Found"
-            description="Yield distributions matching your current filters will appear here."
+            title="No Yield Records Found"
+            description="Automated daily yield distributions and adjustments will appear here."
           />
         ) : (
           <>
             <div className="hidden md:block overflow-x-auto">
-              <table className="w-full min-w-[660px] text-left text-sm">
+              <table className="w-full min-w-[680px] text-left text-sm">
                 <thead>
                   <tr className="border-b border-slate-700/60 text-xs uppercase opacity-65">
-                    <th className="py-3 pr-4">Interest ID</th>
+                    <th className="py-3 pr-4">Record ID</th>
                     <th className="py-3 pr-4">Investment</th>
                     <th className="py-3 pr-4">Period</th>
-                    <th className="py-3 pr-4">Principal Snapshot</th>
-                    <th className="py-3 pr-4">Model / Rate</th>
-                    <th className="py-3 pr-4">Credited</th>
+                    <th className="py-3 pr-4">Type</th>
+                    <th className="py-3 pr-4">Capital Snapshot</th>
+                    <th className="py-3 pr-4">Daily Rate</th>
+                    <th className="py-3 pr-4">Settled Amount</th>
                     <th className="py-3 text-right">Date</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {records.map((r) => (
-                    <tr
-                      key={r.interestUid}
-                      className="border-b border-slate-800/50 last:border-none"
-                    >
-                      <td className="py-3.5 pr-4 font-mono text-xs font-semibold text-amber-400">
-                        {r.interestUid}
-                      </td>
-                      <td className="py-3.5 pr-4 font-mono text-xs">
-                        {r.investment?.investmentUid || '—'}
-                      </td>
-                      <td className="py-3.5 pr-4 font-mono text-xs">{r.periodKey}</td>
-                      <td className="py-3.5 pr-4 font-mono text-xs">
-                        {formatUsdt(r.principalSnapshot)} USDT
-                      </td>
-                      <td className="py-3.5 pr-4 text-xs">
-                        {r.calculationModel} ({formatUsdt(r.rateApplied)}%)
-                      </td>
-                      <td className="py-3.5 pr-4 font-mono font-bold text-emerald-400">
-                        +{formatUsdt(r.amount)} USDT
-                      </td>
-                      <td className="py-3.5 text-right text-xs opacity-75">
-                        {new Date(r.creditedAt).toLocaleString()}
-                      </td>
-                    </tr>
-                  ))}
+                  {records.map((r) => {
+                    const amtNum = Number(r.amount || 0);
+                    const isNeg = amtNum < 0;
+                    return (
+                      <tr
+                        key={r.interestUid}
+                        className="border-b border-slate-800/50 last:border-none"
+                      >
+                        <td className="py-3.5 pr-4 font-mono text-xs font-semibold text-amber-400">
+                          {r.interestUid}
+                        </td>
+                        <td className="py-3.5 pr-4 font-mono text-xs">
+                          {r.investment?.investmentUid || '—'}
+                        </td>
+                        <td className="py-3.5 pr-4 font-mono text-xs">{r.periodKey}</td>
+                        <td className="py-3.5 pr-4 text-xs">
+                          <span
+                            className={`inline-flex rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                              isNeg
+                                ? 'bg-rose-500/15 text-rose-300'
+                                : 'bg-emerald-500/15 text-emerald-300'
+                            }`}
+                          >
+                            {formatEntryTypeLabel(r)}
+                          </span>
+                        </td>
+                        <td className="py-3.5 pr-4 font-mono text-xs">
+                          {formatUsdt(r.principalSnapshot)} USDT
+                        </td>
+                        <td
+                          className={`py-3.5 pr-4 font-mono text-xs ${
+                            Number(r.rateApplied) < 0 ? 'text-rose-400' : 'text-slate-200'
+                          }`}
+                        >
+                          {Number(r.rateApplied) >= 0 ? '+' : ''}
+                          {Number(r.rateApplied).toFixed(2)}%
+                        </td>
+                        <td
+                          className={`py-3.5 pr-4 font-mono font-bold ${
+                            isNeg ? 'text-rose-400' : 'text-emerald-400'
+                          }`}
+                        >
+                          {isNeg ? '' : '+'}
+                          {formatUsdt(r.amount)} USDT
+                        </td>
+                        <td className="py-3.5 text-right text-xs opacity-75">
+                          {new Date(r.creditedAt).toLocaleString()}
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
 
             <div className="md:hidden space-y-2.5">
-              {records.map((r) => (
-                <div
-                  key={r.interestUid}
-                  className="rounded-xl border border-slate-700/60 bg-slate-900/50 p-3.5 space-y-1.5"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-mono text-xs font-bold text-amber-400">
-                      {r.interestUid}
-                    </span>
-                    <span className="font-mono text-xs font-bold text-emerald-400">
-                      +{formatUsdt(r.amount)} USDT
-                    </span>
+              {records.map((r) => {
+                const amtNum = Number(r.amount || 0);
+                const isNeg = amtNum < 0;
+                return (
+                  <div
+                    key={r.interestUid}
+                    className="rounded-xl border border-slate-700/60 bg-slate-900/50 p-3.5 space-y-1.5"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-mono text-xs font-bold text-amber-400">
+                        {r.interestUid}
+                      </span>
+                      <span
+                        className={`font-mono text-xs font-bold ${
+                          isNeg ? 'text-rose-400' : 'text-emerald-400'
+                        }`}
+                      >
+                        {isNeg ? '' : '+'}
+                        {formatUsdt(r.amount)} USDT
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between text-xs opacity-80">
+                      <span className="font-mono">{r.investment?.investmentUid || '—'}</span>
+                      <span>
+                        {formatEntryTypeLabel(r)} · {Number(r.rateApplied) >= 0 ? '+' : ''}
+                        {Number(r.rateApplied).toFixed(2)}%
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between text-[11px] opacity-60">
+                      <span>Period: {r.periodKey}</span>
+                      <span>{new Date(r.creditedAt).toLocaleDateString()}</span>
+                    </div>
                   </div>
-                  <div className="flex items-center justify-between text-xs opacity-80">
-                    <span className="font-mono">{r.investment?.investmentUid || '—'}</span>
-                    <span>
-                      {r.calculationModel} · {formatUsdt(r.rateApplied)}%
-                    </span>
-                  </div>
-                  <div className="flex items-center justify-between text-[11px] opacity-60">
-                    <span>Period: {r.periodKey}</span>
-                    <span>{new Date(r.creditedAt).toLocaleDateString()}</span>
-                  </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
 
             <PaginationBar
@@ -177,7 +222,7 @@ export default function InterestHistoryPage() {
                 setPage(1);
               }}
               loading={isFetching}
-              itemLabel="yield credits"
+              itemLabel="yield records"
             />
           </>
         )}

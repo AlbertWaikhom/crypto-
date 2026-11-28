@@ -205,7 +205,7 @@ export default function AdminImmutableLedgerPage() {
             <PaginationBar
               page={page}
               totalPages={totalPages}
-              totalRecords={data?.pagination?.totalRecords ?? data?.total ?? entries.length}
+              totalRecords={data?.pagination?.totalRecords ?? data?.total ?? items.length}
               limit={limit}
               onPageChange={setPage}
               onLimitChange={(nextLim) => {

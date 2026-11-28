@@ -25,7 +25,7 @@ interface AdminStaffRow {
   createdAt: string;
 }
 
-export default function AdminStaffGovernancePage() {
+export default function AdminStaffGovernancePage({ embedded = false }: { embedded?: boolean }) {
   const queryClient = useQueryClient();
   const currentUser = useAdminStore((s) => s.user);
   const isStrictMaster = currentUser?.role === UserRole.MASTER_ADMIN;
@@ -107,18 +107,20 @@ export default function AdminStaffGovernancePage() {
 
   return (
     <div>
-      <div className={styles.header}>
-        <div>
-          <h1 className="text-xl sm:text-2xl font-extrabold flex items-center gap-2">
-            <Crown className="h-5 w-5 sm:h-6 sm:w-6 shrink-0 text-amber-400" />
-            <span>Administrative Staff &amp; Role Governance</span>
-          </h1>
-          <p className="mt-0.5 text-xs sm:text-sm opacity-70">
-            RBAC hierarchy: USER &lt; ADMIN &lt; SUPER_ADMIN &lt; MASTER_ADMIN. Role mutations
-            require MASTER_ADMIN authority.
-          </p>
+      {!embedded ? (
+        <div className={styles.header}>
+          <div>
+            <h1 className="text-xl sm:text-2xl font-extrabold flex items-center gap-2">
+              <Crown className="h-5 w-5 sm:h-6 sm:w-6 shrink-0 text-amber-400" />
+              <span>Administrative Staff &amp; Role Governance</span>
+            </h1>
+            <p className="mt-0.5 text-xs sm:text-sm opacity-70">
+              RBAC hierarchy: USER &lt; ADMIN &lt; SUPER_ADMIN &lt; MASTER_ADMIN. Role mutations
+              require MASTER_ADMIN authority.
+            </p>
+          </div>
         </div>
-      </div>
+      ) : null}
 
       {feedback ? (
         <div

@@ -8,24 +8,27 @@ import {
   ArrowDownToLine,
   ArrowUpFromLine,
   Bell,
+  Briefcase,
   Coins,
-  FileSpreadsheet,
+  FileText,
+  History,
   LayoutDashboard,
   LogOut,
   Menu,
+  PanelLeftClose,
+  PanelLeftOpen,
   Settings,
-  ShieldCheck,
-  Sparkles,
-  TrendingUp,
-  UserCheck,
   Share2,
+  ShieldCheck,
+  TrendingUp,
   X,
 } from 'lucide-react';
 import { BRAND_CONFIG } from '@navrix/config';
 import { isAdminRole, isMasterAdminRole } from '@navrix/types';
-import { Button, cn, DecryptedText, MobileDock } from '@navrix/ui';
+import { Button, cn, MobileDock } from '@navrix/ui';
 import { useUiStore } from '../store/ui-store';
 import { apiRequest } from '../lib/api';
+import { usePortfolioRealtimeSync } from '../lib/portfolio-events';
 import { PortalHeader } from './PortalHeader';
 import { InteractiveTutorialTour } from './InteractiveTutorialTour';
 import { SignOutConfirmModal } from './SignOutConfirmModal';
@@ -36,25 +39,37 @@ const NAV_GROUPS = [
   {
     heading: 'Portfolio',
     items: [
-      { href: '/dashboard', label: 'Overview', icon: LayoutDashboard, tourId: 'nav-dashboard' },
-      { href: '/investments', label: 'Vault Plans', icon: TrendingUp, tourId: 'nav-investments' },
-      { href: '/interest-history', label: 'Yield Credits', icon: Coins, tourId: 'nav-yield' },
+      {
+        href: '/dashboard',
+        label: 'Investment Portfolio',
+        icon: LayoutDashboard,
+        tourId: 'nav-dashboard',
+      },
+      { href: '/plans', label: 'Investment Plans', icon: TrendingUp, tourId: 'nav-plans' },
+      { href: '/investments', label: 'My Investments', icon: Briefcase, tourId: 'nav-investments' },
+      { href: '/interest-history', label: 'Yield History', icon: Coins, tourId: 'nav-yield' },
     ],
   },
   {
-    heading: 'Treasury',
+    heading: 'Wallet & Transactions',
     items: [
       { href: '/deposit', label: 'Deposit USDT', icon: ArrowDownToLine, tourId: 'nav-deposit' },
       { href: '/withdraw', label: 'Withdraw USDT', icon: ArrowUpFromLine, tourId: 'nav-withdraw' },
-      { href: '/transactions', label: 'Audit Ledger', icon: FileSpreadsheet, tourId: 'nav-ledger' },
+      { href: '/transactions', label: 'Transaction History', icon: History, tourId: 'nav-ledger' },
+      {
+        href: '/statements',
+        label: 'Account Statements',
+        icon: FileText,
+        tourId: 'nav-statements',
+      },
     ],
   },
   {
-    heading: 'Growth & Rewards',
+    heading: 'Rewards',
     items: [{ href: '/referrals', label: 'Refer & Earn', icon: Share2, tourId: 'nav-referrals' }],
   },
   {
-    heading: 'Governance',
+    heading: 'Account',
     items: [
       { href: '/notifications', label: 'Notifications', icon: Bell, tourId: 'nav-notifications' },
       { href: '/settings', label: 'Settings', icon: Settings, tourId: 'nav-settings' },
@@ -62,18 +77,36 @@ const NAV_GROUPS = [
     ],
   },
 ];
+
+function getInitials(name) {
+  const clean = String(name || 'N').trim();
+  const parts = clean.split(/\s+/).filter(Boolean);
+  if (parts.length >= 2) return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
+  return clean.slice(0, 2).toUpperCase();
+}
+
 export function PortalShell({ children }) {
   const pathname = usePathname();
   const router = useRouter();
-  const contentScrollAreaRef = React.useRef(null);
-  const { user, accessToken, hydrated, mobileNavOpen, setMobileNavOpen, clearSession } =
-    useUiStore();
+  const {
+    user,
+    accessToken,
+    hydrated,
+    mobileNavOpen,
+    setMobileNavOpen,
+    sidebarCollapsed,
+    toggleSidebarCollapsed,
+    clearSession,
+  } = useUiStore();
+
+  usePortfolioRealtimeSync(Boolean(accessToken && user && !isAdminRole(user.role)));
 
   React.useEffect(() => {
-    if (contentScrollAreaRef.current) {
-      contentScrollAreaRef.current.scrollTop = 0;
+    if (typeof window !== 'undefined') {
+      window.scrollTo({ top: 0, behavior: 'auto' });
     }
   }, [pathname]);
+
   React.useEffect(() => {
     if (!hydrated) return;
     if (!accessToken || !user) {
@@ -88,6 +121,7 @@ export function PortalShell({ children }) {
       router.replace('/account-deletion-pending');
     }
   }, [hydrated, accessToken, user, router]);
+
   React.useEffect(() => {
     if (!mobileNavOpen) return;
     const onKeyDown = (e) => {
@@ -96,12 +130,16 @@ export function PortalShell({ children }) {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [mobileNavOpen, setMobileNavOpen]);
+
   const { data: notifData } = useQuery({
     queryKey: ['notifications-badge'],
     queryFn: () => apiRequest('/notifications?limit=5'),
     enabled: Boolean(accessToken && user && !isAdminRole(user.role)),
+    refetchInterval: () =>
+      typeof document !== 'undefined' && document.visibilityState === 'visible' ? 60_000 : false,
   });
   const unreadCount = notifData?.unreadCount ?? 0;
+
   const [showSignOutModal, setShowSignOutModal] = React.useState(false);
   const [isSigningOut, setIsSigningOut] = React.useState(false);
 
@@ -118,14 +156,25 @@ export function PortalShell({ children }) {
     setShowSignOutModal(false);
     router.replace('/login');
   };
+
   if (!hydrated || !accessToken || !user || isAdminRole(user.role)) {
     return (
-      <div className="flex h-dvh items-center justify-center">
+      <div className="flex h-dvh items-center justify-center bg-[#07080b]">
         <div className="h-8 w-8 animate-spin rounded-full border-2 border-amber-400 border-t-transparent" />
       </div>
     );
   }
-  const isRouteActive = (href) => pathname === href || pathname.startsWith(`${href}/`);
+
+  const isRouteActive = (href) => {
+    if (href === '/investments') {
+      return pathname === '/investments' || pathname.startsWith('/investments/');
+    }
+    if (href === '/settings') {
+      return pathname === '/settings' || pathname === '/profile';
+    }
+    return pathname === href || pathname.startsWith(`${href}/`);
+  };
+
   const dockItems = [
     {
       id: 'dashboard',
@@ -136,6 +185,28 @@ export function PortalShell({ children }) {
       onSelect: () => {
         setMobileNavOpen(false);
         router.push('/dashboard');
+      },
+    },
+    {
+      id: 'plans',
+      label: 'Plans',
+      icon: <TrendingUp className="h-[18px] w-[18px]" />,
+      active: isRouteActive('/plans'),
+      tourId: 'dock-plans',
+      onSelect: () => {
+        setMobileNavOpen(false);
+        router.push('/plans');
+      },
+    },
+    {
+      id: 'investments',
+      label: 'Investments',
+      icon: <Briefcase className="h-[18px] w-[18px]" />,
+      active: isRouteActive('/investments') || isRouteActive('/interest-history'),
+      tourId: 'dock-investments',
+      onSelect: () => {
+        setMobileNavOpen(false);
+        router.push('/investments');
       },
     },
     {
@@ -150,74 +221,77 @@ export function PortalShell({ children }) {
       },
     },
     {
-      id: 'investments',
-      label: 'Vaults',
-      icon: <TrendingUp className="h-[18px] w-[18px]" />,
-      active: isRouteActive('/investments') || isRouteActive('/interest-history'),
-      tourId: 'dock-investments',
-      onSelect: () => {
-        setMobileNavOpen(false);
-        router.push('/investments');
-      },
-    },
-    {
-      id: 'withdraw',
-      label: 'Withdraw',
-      icon: <ArrowUpFromLine className="h-[18px] w-[18px]" />,
-      active: isRouteActive('/withdraw'),
-      tourId: 'dock-withdraw',
-      onSelect: () => {
-        setMobileNavOpen(false);
-        router.push('/withdraw');
-      },
-    },
-    {
       id: 'more',
       label: 'More',
       icon: <Menu className="h-[18px] w-[18px]" />,
       active:
         mobileNavOpen ||
+        isRouteActive('/withdraw') ||
         isRouteActive('/transactions') ||
+        isRouteActive('/statements') ||
         isRouteActive('/notifications') ||
         isRouteActive('/settings') ||
-        isRouteActive('/profile') ||
         isRouteActive('/security'),
       badge: unreadCount,
       tourId: 'dock-more',
       onSelect: () => setMobileNavOpen(!mobileNavOpen),
     },
   ];
+
+  const initials = getInitials(user.name);
+
   return (
-    <div className={styles.shell}>
+    <div className={cn(styles.shell, sidebarCollapsed && styles.shellCollapsed)}>
       {mobileNavOpen ? (
         <div className={styles.scrim} onClick={() => setMobileNavOpen(false)} aria-hidden="true" />
       ) : null}
 
-      {/* Visually Separated Fixed Sidebar Panel */}
       <aside
-        className={cn(styles.sidebar, mobileNavOpen && styles.sidebarOpen)}
-        aria-label="Customer Navigation"
+        className={cn(
+          styles.sidebar,
+          sidebarCollapsed && styles.sidebarCollapsed,
+          mobileNavOpen && styles.sidebarOpen,
+        )}
+        aria-label="Investor Navigation"
       >
         <div className={styles.brandHeader}>
           <Link
             href="/dashboard"
             onClick={() => setMobileNavOpen(false)}
             className={styles.brandRow}
+            title={BRAND_CONFIG.name}
           >
             <div className={styles.logoFrame}>
               <Image
                 src="/brand/logo-mark.png"
                 alt={BRAND_CONFIG.name}
-                width={26}
-                height={26}
+                width={24}
+                height={24}
                 priority
               />
             </div>
-            <div>
-              <div className={styles.brandName}>{BRAND_CONFIG.name}</div>
-              <div className={styles.brandSub}>{BRAND_CONFIG.motto}</div>
-            </div>
+            {!sidebarCollapsed && (
+              <div className={styles.brandTextWrap}>
+                <div className={styles.brandName}>{BRAND_CONFIG.name}</div>
+                <div className={styles.brandSub}>{BRAND_CONFIG.motto}</div>
+              </div>
+            )}
           </Link>
+
+          <button
+            type="button"
+            onClick={toggleSidebarCollapsed}
+            className={styles.collapseBtn}
+            aria-label={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+            title={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+          >
+            {sidebarCollapsed ? (
+              <PanelLeftOpen className="h-4 w-4" />
+            ) : (
+              <PanelLeftClose className="h-4 w-4" />
+            )}
+          </button>
+
           <button
             type="button"
             onClick={() => setMobileNavOpen(false)}
@@ -231,7 +305,11 @@ export function PortalShell({ children }) {
         <div className={styles.navScrollArea}>
           {NAV_GROUPS.map((group) => (
             <div key={group.heading} className={styles.navGroup}>
-              <div className={styles.navGroupTitle}>{group.heading}</div>
+              {!sidebarCollapsed ? (
+                <div className={styles.navGroupTitle}>{group.heading}</div>
+              ) : (
+                <div className={styles.navDivider} aria-hidden="true" />
+              )}
               <nav className={styles.navList}>
                 {group.items.map((item) => {
                   const Icon = item.icon;
@@ -243,12 +321,20 @@ export function PortalShell({ children }) {
                       prefetch={true}
                       onClick={() => setMobileNavOpen(false)}
                       data-tour={item.tourId}
-                      className={cn(styles.navItem, active && styles.navItemActive)}
+                      title={sidebarCollapsed ? item.label : undefined}
+                      className={cn(
+                        styles.navItem,
+                        active && styles.navItemActive,
+                        sidebarCollapsed && styles.navItemCollapsed,
+                      )}
                     >
-                      <Icon className="h-[15px] w-[15px] shrink-0" />
-                      <span className="flex-1 truncate">{item.label}</span>
-                      {item.href === '/notifications' && unreadCount > 0 ? (
+                      <Icon className="h-4 w-4 shrink-0" />
+                      {!sidebarCollapsed && <span className="flex-1 truncate">{item.label}</span>}
+                      {!sidebarCollapsed && item.href === '/notifications' && unreadCount > 0 ? (
                         <span className={styles.badgePill}>{unreadCount}</span>
+                      ) : null}
+                      {sidebarCollapsed && item.href === '/notifications' && unreadCount > 0 ? (
+                        <span className={styles.collapsedDot} />
                       ) : null}
                     </Link>
                   );
@@ -259,18 +345,19 @@ export function PortalShell({ children }) {
         </div>
 
         <div className={styles.sidebarFooter}>
-          <div className={styles.userCard}>
-            <div className="flex items-center justify-between gap-1.5">
-              <span className="text-[10px] font-bold text-amber-400">
-                <DecryptedText text={user.uid || 'USR-000000'} />
-              </span>
-              <span className="inline-flex items-center gap-0.5 rounded-full bg-emerald-500/15 px-1.5 py-0.5 text-[9px] font-bold text-emerald-300">
-                <Sparkles className="h-2.5 w-2.5" />
-                ACTIVE
-              </span>
-            </div>
-            <div className="mt-0.5 truncate text-xs font-bold">{user.name}</div>
-            <div className="truncate text-[10px] opacity-60">{user.email}</div>
+          <div className={cn(styles.userCard, sidebarCollapsed && styles.userCardCollapsed)}>
+            <div className={styles.avatarCircle}>{initials}</div>
+            {!sidebarCollapsed && (
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center justify-between gap-1.5">
+                  <span className="truncate text-xs font-semibold text-slate-100">{user.name}</span>
+                  <span className={styles.activePill}>Active</span>
+                </div>
+                <div className="mt-0.5 truncate font-mono text-[10px] text-amber-400/90">
+                  {user.uid || 'USR-000000'}
+                </div>
+              </div>
+            )}
           </div>
 
           <Button
@@ -278,26 +365,27 @@ export function PortalShell({ children }) {
             variant="ghost"
             size="sm"
             onClick={() => setShowSignOutModal(true)}
-            className={styles.logoutBtn}
+            title={sidebarCollapsed ? 'Sign Out' : undefined}
+            className={cn(styles.logoutBtn, sidebarCollapsed && 'justify-center! px-0!')}
           >
-            <LogOut className="h-3.5 w-3.5" />
-            Sign Out
+            <LogOut className="h-3.5 w-3.5 shrink-0" />
+            {!sidebarCollapsed && <span>Sign Out</span>}
           </Button>
         </div>
       </aside>
 
-      {/* Visually Separated Main Workspace Container (Static Header + Inner Scroll Only) */}
       <div className={styles.workspacePanel}>
         <PortalHeader
           pathname={pathname}
           unreadCount={unreadCount}
+          user={user}
           onOpenMobileNav={() => setMobileNavOpen(true)}
+          onSignOut={() => setShowSignOutModal(true)}
         />
 
-        <main ref={contentScrollAreaRef} className={styles.contentScrollArea}>
+        <main className={styles.contentMain}>
           <div className={styles.contentInner}>
             <ErrorBoundary>{children}</ErrorBoundary>
-            {/* Native Mobile Dock Safe-Area Clearance Spacer across all customer views */}
             <div className={styles.mobileDockClearance} aria-hidden="true" />
           </div>
         </main>
@@ -307,10 +395,8 @@ export function PortalShell({ children }) {
         <MobileDock items={dockItems} dockId="nv-portal-dock" />
       </div>
 
-      {/* Interactive Step-by-Step Onboarding & Review Tour */}
       <InteractiveTutorialTour />
 
-      {/* Sign Out Confirmation Modal (Exit & Deny) */}
       <SignOutConfirmModal
         isOpen={showSignOutModal}
         onExit={handleConfirmLogout}

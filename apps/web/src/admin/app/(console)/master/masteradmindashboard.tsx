@@ -160,12 +160,8 @@ export default function MasterAdminPage() {
               />
               <span>Verify</span>
             </button>
-            <Link href="/admin/admin-users" className={styles.govPill}>
-              <Users className="h-3.5 w-3.5 text-amber-400" />
-              <span>Admin RBAC</span>
-            </Link>
             <Link href="/admin/settings" className={styles.govPill}>
-              <Settings className="h-3.5 w-3.5 text-emerald-400" />
+              <Settings className="h-3.5 w-3.5 text-amber-400" />
               <span>Settings</span>
             </Link>
             <Link href="/admin/audit-logs" className={styles.govPill}>

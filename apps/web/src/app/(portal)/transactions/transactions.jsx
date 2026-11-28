@@ -50,10 +50,9 @@ export default function TransactionsPage() {
   return (
     <div>
       <div className="mb-4 sm:mb-6">
-        <h1 className="text-xl sm:text-2xl font-extrabold">Immutable Ledger History</h1>
+        <h1 className="text-xl sm:text-2xl font-extrabold">Transaction History</h1>
         <p className="mt-0.5 text-xs sm:text-sm opacity-70">
-          Append-only double-entry audit trail recording balance before and balance after every
-          mutation
+          Complete searchable history of deposits, withdrawals, yield credits and plan settlements
         </p>
       </div>
 

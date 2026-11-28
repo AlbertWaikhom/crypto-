@@ -2,6 +2,7 @@
 import * as React from 'react';
 import Link from 'next/link';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { notifyPortfolioUpdated } from '../../../lib/portfolio-events';
 import { QRCodeSVG } from 'qrcode.react';
 import {
   AlertTriangle,
@@ -229,6 +230,7 @@ export default function DepositPage() {
       setTxHash('');
       setNotes('');
       setScreenshot(null);
+      notifyPortfolioUpdated('deposit');
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['my-deposits'] }),
         queryClient.invalidateQueries({ queryKey: ['wallet-overview'] }),

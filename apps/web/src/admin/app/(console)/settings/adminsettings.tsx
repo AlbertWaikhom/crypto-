@@ -1,37 +1,37 @@
 'use client';
 
 import * as React from 'react';
+import { useSearchParams } from 'next/navigation';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   CheckCircle2,
   ChevronDown,
   Coins,
-  Copy,
-  Database,
-  FileCheck2,
+  Crown,
   FileText,
   HelpCircle,
-  Network,
+  Layers,
   RotateCcw,
-  Save,
-  Search,
   Settings,
   ShieldAlert,
-  ShieldCheck,
-  SlidersHorizontal,
   Sparkles,
   TrendingUp,
+  Wallet,
   Wifi,
   WifiOff,
   Radio,
   Plus,
   Trash2,
 } from 'lucide-react';
-import { Button, CopyButton, EmptyState } from '@navrix/ui';
+import { isMasterAdminRole } from '@navrix/types';
+import { Button, CopyButton } from '@navrix/ui';
 import { adminApi, AdminApiError } from '../../../lib/api';
 import { useAdminStore } from '../../../store/admin-store';
 import { startTutorialTour } from '../../../../components/InteractiveTutorialTour';
+import AdminStaffGovernancePage from '../admin-users/adminusers';
+import AdminWalletsPage from '../wallets/adminwallets';
+import AdminVaultsPage from '../vaults/adminvaults';
 import styles from './settings.module.css';
 
 interface SystemSettingRow {
@@ -54,26 +54,30 @@ interface MarketSymbolConfig {
   displayOrder: number;
 }
 
-const PRESET_KEYS = [
-  'BLOCKCHAIN_MODE',
-  'RECEIVING_WALLET_ADDRESS',
-  'USDT_CONTRACT_ADDRESS',
-  'REQUIRED_CONFIRMATIONS',
-  'MIN_DEPOSIT',
-  'MAX_DEPOSIT',
-  'MIN_WITHDRAWAL',
-  'MAX_WITHDRAWAL',
-  'DEPOSIT_EXPIRY_MINUTES',
-  'REVIEW_SLA_HOURS',
-];
-
 const ADMIN_TABS = [
   {
-    id: 'parameters',
-    label: 'System Parameters & Limits',
-    shortLabel: 'Parameters',
-    description: 'Financial thresholds, minimums, maximums & SLA timers',
-    icon: SlidersHorizontal,
+    id: 'admin-assignment',
+    label: 'Admin Assignment',
+    shortLabel: 'Admin Assignment',
+    description: 'Operator role hierarchy, staff assignments & RBAC governance',
+    icon: Crown,
+    masterOnly: true,
+  },
+  {
+    id: 'wallets',
+    label: 'Wallet Management',
+    shortLabel: 'Wallet Management',
+    description: 'Multi-network receiving addresses & deposit limits',
+    icon: Wallet,
+    masterOnly: false,
+  },
+  {
+    id: 'vaults',
+    label: 'Investment Plans',
+    shortLabel: 'Investment Plans',
+    description: 'Investment duration, period return %, automation & lock terms',
+    icon: Layers,
+    masterOnly: false,
   },
   {
     id: 'blockchain',
@@ -81,6 +85,7 @@ const ADMIN_TABS = [
     shortLabel: 'Blockchain',
     description: 'BEP-20 receiving wallet, contract addresses & confirmations',
     icon: Coins,
+    masterOnly: true,
   },
   {
     id: 'market-data',
@@ -88,6 +93,7 @@ const ADMIN_TABS = [
     shortLabel: 'Market Feeds',
     description: 'Binance WebSocket streams, active symbols & user dashboard visibility',
     icon: TrendingUp,
+    masterOnly: true,
   },
   {
     id: 'tutorial',
@@ -95,6 +101,7 @@ const ADMIN_TABS = [
     shortLabel: 'Tutorial Mode',
     description: 'Interactive operator tour, auto-launch toggle & reset',
     icon: Sparkles,
+    masterOnly: false,
   },
   {
     id: 'audit',
@@ -102,17 +109,51 @@ const ADMIN_TABS = [
     shortLabel: 'Governance',
     description: 'Security SLAs, double-entry integrity & compliance guidelines',
     icon: FileText,
+    masterOnly: false,
   },
 ];
 
 export default function AdminSystemSettingsPage() {
+  const searchParams = useSearchParams();
   const queryClient = useQueryClient();
   const { user, accessToken, setAdminSession } = useAdminStore();
+  const isMaster = Boolean(user && isMasterAdminRole(user.role));
   const dropdownRef = React.useRef<HTMLDivElement>(null);
 
-  // Tab State
-  const [activeTabId, setActiveTabId] = React.useState('parameters');
+  const visibleTabs = React.useMemo(
+    () => ADMIN_TABS.filter((t) => !t.masterOnly || isMaster),
+    [isMaster],
+  );
+  const requestedTab = searchParams.get('tab') || '';
+  const defaultTabId = isMaster ? 'admin-assignment' : 'wallets';
+
+  // Tab State (synced cleanly with ?tab= without full reload)
+  const [activeTabId, setActiveTabId] = React.useState(() => {
+    if (requestedTab && visibleTabs.some((t) => t.id === requestedTab)) {
+      return requestedTab;
+    }
+    return defaultTabId;
+  });
   const [dropdownOpen, setDropdownOpen] = React.useState(false);
+
+  const prevRequestedTabRef = React.useRef(requestedTab);
+
+  React.useEffect(() => {
+    if (requestedTab !== prevRequestedTabRef.current) {
+      prevRequestedTabRef.current = requestedTab;
+      if (requestedTab && visibleTabs.some((t) => t.id === requestedTab)) {
+        setActiveTabId(requestedTab);
+        return;
+      }
+    }
+    if (!visibleTabs.some((t) => t.id === activeTabId)) {
+      if (requestedTab && visibleTabs.some((t) => t.id === requestedTab)) {
+        setActiveTabId(requestedTab);
+      } else {
+        setActiveTabId(defaultTabId);
+      }
+    }
+  }, [requestedTab, visibleTabs, activeTabId, defaultTabId]);
 
   // Close dropdown on outside click
   React.useEffect(() => {
@@ -124,12 +165,6 @@ export default function AdminSystemSettingsPage() {
     document.addEventListener('mousedown', handleClickOutside);
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
-
-  // Form Inputs
-  const [keyInput, setKeyInput] = React.useState('MIN_DEPOSIT');
-  const [valueInput, setValueInput] = React.useState('25');
-  const [descInput, setDescInput] = React.useState('');
-  const [searchFilter, setSearchFilter] = React.useState('');
 
   const [feedback, setFeedback] = React.useState<{
     type: 'ok' | 'err';
@@ -144,13 +179,14 @@ export default function AdminSystemSettingsPage() {
   const tutorialCompleted = user?.tutorialCompleted ?? false;
 
   // Market Data Configuration Query & Mutation
-  const { data: marketConfig, refetch: refetchMarketConfig } = useQuery<{
+  const { data: marketConfig } = useQuery<{
     provider: string;
     wsBaseUrl: string;
     symbols: MarketSymbolConfig[];
   }>({
     queryKey: ['admin-market-data'],
     queryFn: () => adminApi('/admin/market-data'),
+    enabled: isMaster && Boolean(accessToken),
   });
 
   const [marketSymbols, setMarketSymbols] = React.useState<MarketSymbolConfig[]>([]);
@@ -345,55 +381,19 @@ export default function AdminSystemSettingsPage() {
   const { data: settings = [] } = useQuery({
     queryKey: ['admin-settings'],
     queryFn: () => adminApi<SystemSettingRow[]>('/admin/settings'),
-  });
-
-  const updateMutation = useMutation({
-    mutationFn: () =>
-      adminApi('/admin/settings', {
-        method: 'PUT',
-        body: JSON.stringify({
-          key: keyInput.trim(),
-          value: valueInput.trim(),
-          description: descInput.trim() || undefined,
-        }),
-      }),
-    onSuccess: () => {
-      setFeedback({
-        type: 'ok',
-        message: `System parameter ${keyInput.toUpperCase()} updated and recorded in audit log.`,
-      });
-      void queryClient.invalidateQueries({ queryKey: ['admin-settings'] });
-      void queryClient.invalidateQueries({ queryKey: ['admin-master'] });
-    },
-    onError: (err) => {
-      setFeedback({
-        type: 'err',
-        message: err instanceof AdminApiError ? err.message : 'Update failed.',
-      });
-    },
+    enabled: isMaster && Boolean(accessToken),
   });
 
   const handleSelectTab = (id: string) => {
     setActiveTabId(id);
     setDropdownOpen(false);
+    if (typeof window !== 'undefined') {
+      const nextUrl = `${window.location.pathname}?tab=${encodeURIComponent(id)}`;
+      window.history.replaceState(null, '', nextUrl);
+    }
   };
 
-  const loadParameterIntoForm = (key: string, value: string, desc?: string | null) => {
-    setKeyInput(key);
-    setValueInput(value);
-    setDescInput(desc || '');
-    setActiveTabId('parameters');
-  };
-
-  const filteredSettings = settings.filter(
-    (s) =>
-      s.key.toLowerCase().includes(searchFilter.toLowerCase()) ||
-      s.value.toLowerCase().includes(searchFilter.toLowerCase()) ||
-      (s.description && s.description.toLowerCase().includes(searchFilter.toLowerCase())) ||
-      s.category.toLowerCase().includes(searchFilter.toLowerCase()),
-  );
-
-  const activeTab = ADMIN_TABS.find((t) => t.id === activeTabId) || ADMIN_TABS[0];
+  const activeTab = visibleTabs.find((t) => t.id === activeTabId) || visibleTabs[0];
   const ActiveIcon = activeTab.icon;
 
   return (
@@ -402,11 +402,11 @@ export default function AdminSystemSettingsPage() {
       <div className={styles.header}>
         <h1 className={styles.headerTitle}>
           <Settings className="h-6 w-6 text-amber-400 shrink-0" />
-          <span>Platform Runtime &amp; Governance</span>
+          <span>Admin Settings</span>
         </h1>
         <p className={styles.headerDesc}>
-          Configure public receiving wallet, BEP-20 contract parameters, financial thresholds, and
-          operator tutorial preferences (never store private keys or seed phrases).
+          Unified administration hub for staff assignments, receiving wallets, investment vault
+          plans, and runtime governance parameters.
         </p>
       </div>
 
@@ -472,7 +472,7 @@ export default function AdminSystemSettingsPage() {
               className={styles.dropdownMenu}
               role="listbox"
             >
-              {ADMIN_TABS.map((tab) => {
+              {visibleTabs.map((tab) => {
                 const TabIcon = tab.icon;
                 const isCurrent = tab.id === activeTabId;
                 return (
@@ -517,14 +517,16 @@ export default function AdminSystemSettingsPage() {
       </div>
 
       {/* Desktop Horizontal Tabs */}
-      <div className={styles.desktopTabs}>
-        {ADMIN_TABS.map((tab) => {
+      <div className={styles.desktopTabs} role="tablist" aria-label="Settings Sections">
+        {visibleTabs.map((tab) => {
           const TabIcon = tab.icon;
           const isCurrent = tab.id === activeTabId;
           return (
             <button
               key={tab.id}
               type="button"
+              role="tab"
+              aria-selected={isCurrent}
               onClick={() => handleSelectTab(tab.id)}
               className={`${styles.tabBtn} ${isCurrent ? styles.tabBtnActive : ''}`}
             >
@@ -568,211 +570,17 @@ export default function AdminSystemSettingsPage() {
           transition={{ duration: 0.2, ease: 'easeOut' }}
           className="w-full"
         >
-          {/* TAB 1: SYSTEM PARAMETERS & LIMITS */}
-          {activeTabId === 'parameters' && (
-            <div className={styles.gridTwoCols}>
-              {/* Parameter Editor Form */}
-              <section className={styles.panel}>
-                <h2 className="text-base sm:text-lg font-bold mb-4 flex items-center gap-2">
-                  <SlidersHorizontal className="h-4 w-4 text-amber-400" />
-                  <span>Upsert System Parameter</span>
-                </h2>
+          {/* TAB: ADMIN ASSIGNMENT */}
+          {activeTabId === 'admin-assignment' && isMaster && <AdminStaffGovernancePage embedded />}
 
-                <form
-                  className="space-y-3.5"
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    updateMutation.mutate();
-                  }}
-                >
-                  <div>
-                    <label className={styles.label}>Quick Select Parameter Preset</label>
-                    <select
-                      value={PRESET_KEYS.includes(keyInput) ? keyInput : ''}
-                      onChange={(e) => {
-                        const k = e.target.value;
-                        if (!k) return;
-                        setKeyInput(k);
-                        const existing = settings.find((s) => s.key === k);
-                        if (existing) {
-                          setValueInput(existing.value);
-                          setDescInput(existing.description || '');
-                        }
-                      }}
-                      className={styles.input}
-                    >
-                      <option value="">Custom Key...</option>
-                      {PRESET_KEYS.map((k) => (
-                        <option key={k} value={k}>
-                          {k}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
+          {/* TAB: WALLET MANAGEMENT */}
+          {activeTabId === 'wallets' && <AdminWalletsPage embedded />}
 
-                  <div>
-                    <label className={styles.label}>Setting Key</label>
-                    <input
-                      type="text"
-                      value={keyInput}
-                      onChange={(e) => setKeyInput(e.target.value.toUpperCase())}
-                      className={`${styles.input} font-mono`}
-                      required
-                    />
-                  </div>
+          {/* TAB: VAULT MANAGEMENT */}
+          {activeTabId === 'vaults' && <AdminVaultsPage embedded />}
 
-                  <div>
-                    <label className={styles.label}>Setting Value</label>
-                    <input
-                      type="text"
-                      value={valueInput}
-                      onChange={(e) => setValueInput(e.target.value)}
-                      className={`${styles.input} font-mono`}
-                      required
-                    />
-                  </div>
-
-                  <div>
-                    <label className={styles.label}>Compliance / Operational Note</label>
-                    <input
-                      type="text"
-                      value={descInput}
-                      onChange={(e) => setDescInput(e.target.value)}
-                      placeholder="Optional note recorded with setting"
-                      className={styles.input}
-                    />
-                  </div>
-
-                  <Button
-                    type="submit"
-                    variant="gold"
-                    isLoading={updateMutation.isPending}
-                    className="w-full"
-                  >
-                    <Save className="h-4 w-4" />
-                    Save &amp; Record Audit Entry
-                  </Button>
-                </form>
-              </section>
-
-              {/* MySQL Settings List (Adaptive: Cards on mobile, Table on desktop) */}
-              <section className={styles.panel}>
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
-                  <h2 className="text-base sm:text-lg font-bold flex items-center gap-2">
-                    <Database className="h-4 w-4 text-amber-400" />
-                    <span>Active MySQL Settings ({settings.length})</span>
-                  </h2>
-
-                  <div className="relative w-full sm:w-48">
-                    <input
-                      type="text"
-                      value={searchFilter}
-                      onChange={(e) => setSearchFilter(e.target.value)}
-                      placeholder="Filter keys..."
-                      className={`${styles.input} text-xs py-1.5 pl-8`}
-                    />
-                    <Search className="h-3.5 w-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
-                  </div>
-                </div>
-
-                {filteredSettings.length === 0 ? (
-                  <EmptyState
-                    title="No Settings Found"
-                    description="No system parameters match your filter query."
-                  />
-                ) : (
-                  <>
-                    {/* Mobile Card Stack (<768px) */}
-                    <div className={styles.mobileCardsView}>
-                      {filteredSettings.map((s) => (
-                        <div
-                          key={s.key}
-                          className="rounded-xl border border-slate-800 bg-slate-900/60 p-3.5 text-xs mb-3 space-y-2"
-                        >
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="font-mono font-bold text-amber-400 break-all">
-                              {s.key}
-                            </span>
-                            <span className="font-mono text-[10px] text-slate-400 px-2 py-0.5 rounded bg-slate-800 border border-slate-700 shrink-0">
-                              {s.category}
-                            </span>
-                          </div>
-
-                          <div className="p-2 rounded-lg bg-slate-950 font-mono text-white break-all border border-slate-800">
-                            {s.value}
-                          </div>
-
-                          {s.description && (
-                            <div className="text-[11px] text-slate-400 italic">{s.description}</div>
-                          )}
-
-                          <div className="pt-1 flex justify-end">
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              onClick={() => loadParameterIntoForm(s.key, s.value, s.description)}
-                              className="text-xs"
-                            >
-                              Edit Parameter
-                            </Button>
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-
-                    {/* Desktop Table (>=768px) */}
-                    <div className={styles.desktopTableView}>
-                      <table className="w-full text-left text-sm">
-                        <thead>
-                          <tr className="border-b border-slate-700/60 text-xs uppercase opacity-65">
-                            <th className="py-3 pr-4">Key</th>
-                            <th className="py-3 pr-4">Value</th>
-                            <th className="py-3 pr-4">Category</th>
-                            <th className="py-3 text-right">Load</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {filteredSettings.map((s) => (
-                            <tr
-                              key={s.key}
-                              className="border-b border-slate-800/50 last:border-none"
-                            >
-                              <td className="py-3 pr-4 font-mono text-xs font-bold text-amber-400">
-                                {s.key}
-                                {s.description ? (
-                                  <div className="font-sans text-[11px] font-normal opacity-65">
-                                    {s.description}
-                                  </div>
-                                ) : null}
-                              </td>
-                              <td className="py-3 pr-4 font-mono text-xs break-all">{s.value}</td>
-                              <td className="py-3 pr-4 font-mono text-xs opacity-70">
-                                {s.category}
-                              </td>
-                              <td className="py-3 text-right">
-                                <Button
-                                  variant="ghost"
-                                  size="sm"
-                                  onClick={() =>
-                                    loadParameterIntoForm(s.key, s.value, s.description)
-                                  }
-                                >
-                                  Edit
-                                </Button>
-                              </td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  </>
-                )}
-              </section>
-            </div>
-          )}
-
-          {/* TAB 2: BLOCKCHAIN & CUSTODY */}
-          {activeTabId === 'blockchain' && (
+          {/* TAB: BLOCKCHAIN & CUSTODY */}
+          {activeTabId === 'blockchain' && isMaster && (
             <div className="space-y-4">
               <section className={styles.panel}>
                 <h2 className="text-base sm:text-lg font-bold mb-4 flex items-center gap-2">
@@ -802,23 +610,6 @@ export default function AdminSystemSettingsPage() {
                         label="Copy"
                       />
                     </div>
-                    <div className="mt-3 flex justify-end">
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        onClick={() =>
-                          loadParameterIntoForm(
-                            'RECEIVING_WALLET_ADDRESS',
-                            settings.find((s) => s.key === 'RECEIVING_WALLET_ADDRESS')?.value ||
-                              '0x98386622d3937c0A3582E07aEc06041C3fb7b521',
-                            'Platform receiving wallet on BNB Smart Chain',
-                          )
-                        }
-                        className="text-xs"
-                      >
-                        Edit In Form
-                      </Button>
-                    </div>
                   </div>
 
                   {/* USDT Contract Address */}
@@ -841,23 +632,6 @@ export default function AdminSystemSettingsPage() {
                         }
                         label="Copy"
                       />
-                    </div>
-                    <div className="mt-3 flex justify-end">
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        onClick={() =>
-                          loadParameterIntoForm(
-                            'USDT_CONTRACT_ADDRESS',
-                            settings.find((s) => s.key === 'USDT_CONTRACT_ADDRESS')?.value ||
-                              '0x55d398326f99059fF775485246999027B3197955',
-                            'BEP-20 USDT Token Contract Address',
-                          )
-                        }
-                        className="text-xs"
-                      >
-                        Edit In Form
-                      </Button>
                     </div>
                   </div>
 
@@ -893,7 +667,7 @@ export default function AdminSystemSettingsPage() {
           )}
 
           {/* TAB: MARKET DATA & FEEDS */}
-          {activeTabId === 'market-data' && (
+          {activeTabId === 'market-data' && isMaster && (
             <div className="space-y-5">
               {/* Live WebSocket Feed Diagnostics */}
               <section className={styles.panel}>

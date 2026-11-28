@@ -44,6 +44,17 @@ import {
   generateNavrixPdfBuffer,
   sendPdfResponse,
 } from '../common/pdf-export';
+import {
+  buildWithdrawalsCsv,
+  buildWithdrawalSummary,
+  buildWithdrawalTimeline,
+  checkWithdrawalRateLimit,
+  computeWithdrawalFeeBreakdown,
+  formatNetworkLabel,
+  formatSourceLabel,
+  normalizeSourceBucket,
+  verifyWithdrawalSecurityChallenge,
+} from '../common/withdrawal-service';
 
 export class CreateWithdrawalDto {
   @ApiProperty({ example: 50 })
@@ -62,10 +73,20 @@ export class CreateWithdrawalDto {
   @IsString()
   network?: string;
 
-  @ApiPropertyOptional({ enum: ['PROFIT', 'AUTO'], example: 'PROFIT' })
+  @ApiPropertyOptional({ enum: ['PROFIT', 'PRINCIPAL', 'AUTO'], example: 'PROFIT' })
   @IsOptional()
   @IsString()
-  sourceBucket?: 'PROFIT' | 'AUTO';
+  sourceBucket?: 'PROFIT' | 'PRINCIPAL' | 'AUTO';
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  totpCode?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  securityPassword?: string;
 }
 
 @Injectable()
@@ -77,7 +98,33 @@ export class WithdrawalsService {
     private readonly notificationsService: NotificationsService,
   ) {}
 
-  async createWithdrawal(userId: string, dto: CreateWithdrawalDto) {
+  async getWithdrawalSummary(userId: string) {
+    const runtime = await this.settingsService.getRuntimeSettings();
+    return buildWithdrawalSummary(this.prisma, userId, runtime);
+  }
+
+  async createWithdrawal(userId: string, dto: CreateWithdrawalDto, idempotencyKeyHeader?: string) {
+    const rate = checkWithdrawalRateLimit(userId);
+    if (!rate.allowed) {
+      throw new AppException(
+        'RATE_LIMITED',
+        `Too many withdrawal requests. Please wait ${rate.retryAfterSeconds}s before trying again.`,
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
+    }
+
+    const rawIdemKey = String(idempotencyKeyHeader || '').trim();
+    const scopedIdemKey = rawIdemKey ? `wdr:${userId}:${rawIdemKey.slice(0, 110)}` : '';
+    if (scopedIdemKey) {
+      const existingIdem = await this.prisma.idempotencyRecord.findUnique({
+        where: { key: scopedIdemKey },
+      });
+      if (existingIdem && existingIdem.expiresAt > new Date()) {
+        const body = existingIdem.responseBody as { data?: unknown } | null;
+        return body?.data ?? body;
+      }
+    }
+
     const runtime = await this.settingsService.getRuntimeSettings();
     if (runtime.maintenanceMode || !runtime.withdrawalsEnabled) {
       throw new AppException(
@@ -87,7 +134,9 @@ export class WithdrawalsService {
       );
     }
 
-    const network = dto.network || 'BNB_SMART_CHAIN';
+    const network = String(dto.network || 'BNB_SMART_CHAIN')
+      .trim()
+      .toUpperCase();
     if (network !== 'BNB_SMART_CHAIN') {
       throw new AppException(
         'UNSUPPORTED_NETWORK',
@@ -98,7 +147,13 @@ export class WithdrawalsService {
 
     const userRecord = await this.prisma.user.findUnique({
       where: { id: userId },
-      select: { payoutWalletAddress: true, payoutWalletLockUntil: true },
+      select: {
+        payoutWalletAddress: true,
+        payoutWalletLockUntil: true,
+        twoFactorEnabled: true,
+        twoFactorSecretEnc: true,
+        passwordHash: true,
+      },
     });
     const rawDest = dto.destinationAddress || userRecord?.payoutWalletAddress || '';
     const addrCheck = evmAddressSchema.safeParse(rawDest);
@@ -121,8 +176,18 @@ export class WithdrawalsService {
       );
     }
 
-    const sourceBucket =
-      String(dto.sourceBucket || 'AUTO').toUpperCase() === 'PROFIT' ? 'PROFIT' : 'AUTO';
+    const secCheck = await verifyWithdrawalSecurityChallenge({
+      twoFactorEnabled: Boolean(userRecord?.twoFactorEnabled),
+      twoFactorSecretEnc: userRecord?.twoFactorSecretEnc || null,
+      passwordHash: userRecord?.passwordHash || null,
+      totpCode: dto.totpCode,
+      securityPassword: dto.securityPassword,
+    });
+    if (!secCheck.ok) {
+      throw new AppException(secCheck.code, secCheck.message, secCheck.status);
+    }
+
+    const sourceBucket = normalizeSourceBucket(dto.sourceBucket);
 
     if (dto.amount < runtime.minWithdrawal || dto.amount > runtime.maxWithdrawal) {
       throw new AppException(
@@ -133,6 +198,14 @@ export class WithdrawalsService {
     }
 
     const amountDecimal = new Prisma.Decimal(dto.amount.toFixed(8));
+    const feeBreakdown = computeWithdrawalFeeBreakdown(amountDecimal, runtime);
+    if (feeBreakdown.netAmount.lte(0)) {
+      throw new AppException(
+        'WITHDRAWAL_NET_TOO_LOW',
+        `Withdrawal amount must exceed transaction fees (${feeBreakdown.feeAmount.toFixed(2)} USDT).`,
+        HttpStatus.BAD_REQUEST,
+      );
+    }
 
     return this.prisma.$transaction(async (tx) => {
       // Lock wallet row and move available -> locked atomically (preserving profit separation)
@@ -150,8 +223,9 @@ export class WithdrawalsService {
           amount: amountDecimal,
           profitPortion,
           sourceBucket,
-          feeAmount: new Prisma.Decimal(0),
-          netAmount: amountDecimal,
+          feeAmount: feeBreakdown.feeAmount,
+          networkFee: feeBreakdown.networkFee,
+          netAmount: feeBreakdown.netAmount,
           asset: 'USDT',
           network: 'BNB_SMART_CHAIN',
           destinationAddress: addrCheck.data,
@@ -166,11 +240,35 @@ export class WithdrawalsService {
           title: 'Withdrawal Request Submitted',
           message: `Your withdrawal request ${withdrawalUid} for ${amountDecimal.toFixed(
             2,
-          )} USDT has been locked for admin review.`,
-          metadata: { withdrawalUid },
+          )} USDT (Net: ${feeBreakdown.netAmount.toFixed(2)} USDT) has been locked for review.`,
+          metadata: { withdrawalUid, sourceBucket },
         },
         tx,
       );
+
+      if (scopedIdemKey) {
+        const responseBody = JSON.parse(
+          JSON.stringify({ success: true, data: created, timestamp: new Date().toISOString() }),
+        );
+        await tx.idempotencyRecord
+          .upsert({
+            where: { key: scopedIdemKey },
+            update: {
+              statusCode: 201,
+              responseBody,
+              expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000),
+            },
+            create: {
+              key: scopedIdemKey,
+              userId,
+              route: 'POST /api/v1/withdrawals',
+              statusCode: 201,
+              responseBody,
+              expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000),
+            },
+          })
+          .catch(() => undefined);
+      }
 
       return created;
     });
@@ -182,13 +280,24 @@ export class WithdrawalsService {
     res?: Response,
   ) {
     const pq = parsePaginationQuery(rawQuery, {
-      defaultLimit: 10,
+      defaultLimit: 5,
       defaultSortBy: 'createdAt',
-      allowedSortFields: ['createdAt', 'amount', 'status'],
+      allowedSortFields: ['createdAt', 'amount', 'netAmount', 'status'],
     });
+    const exportType = String(rawQuery?.export || '')
+      .trim()
+      .toLowerCase();
+    const isCsvExport = exportType === 'csv';
+    const rawSource = String(rawQuery?.sourceBucket || '')
+      .trim()
+      .toUpperCase();
+
     const where: Prisma.WithdrawalWhereInput = { userId };
     if (pq.status && Object.values(WithdrawalStatus).includes(pq.status as WithdrawalStatus)) {
       where.status = pq.status as WithdrawalStatus;
+    }
+    if (['PROFIT', 'PRINCIPAL', 'AUTO'].includes(rawSource)) {
+      where.sourceBucket = rawSource;
     }
     if (pq.q) {
       where.OR = [
@@ -200,7 +309,7 @@ export class WithdrawalsService {
     const createdRange = buildDateRangeFilter(pq.dateFrom, pq.dateTo);
     if (createdRange) where.createdAt = createdRange;
 
-    if (!pq.isPaginated && !pq.isPdfExport) {
+    if (!pq.isPaginated && !pq.isPdfExport && !isCsvExport) {
       return this.prisma.withdrawal.findMany({
         where,
         orderBy: buildDeterministicOrderBy(pq.sortBy, pq.sortOrder),
@@ -209,10 +318,9 @@ export class WithdrawalsService {
 
     const total = await this.prisma.withdrawal.count({ where });
     const pagination = buildPaginationMeta(pq.page, pq.limit, total);
-    const take =
-      pq.isPdfExport && pq.exportScope === 'all' ? MAX_PDF_EXPORT_ROWS : pagination.limit;
-    const skip =
-      pq.isPdfExport && pq.exportScope === 'all' ? 0 : (pagination.page - 1) * pagination.limit;
+    const isAllExport = (pq.isPdfExport || isCsvExport) && pq.exportScope === 'all';
+    const take = isAllExport ? MAX_PDF_EXPORT_ROWS : pagination.limit;
+    const skip = isAllExport ? 0 : (pagination.page - 1) * pagination.limit;
 
     const items = await this.prisma.withdrawal.findMany({
       where,
@@ -221,10 +329,22 @@ export class WithdrawalsService {
       take,
     });
 
+    if (isCsvExport && res) {
+      const csv = buildWithdrawalsCsv(items);
+      const stamp = new Date().toISOString().slice(0, 10);
+      res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+      res.setHeader(
+        'Content-Disposition',
+        `attachment; filename="navrix-withdrawals-${stamp}.csv"`,
+      );
+      res.send(csv);
+      return { __rawStream: true };
+    }
+
     if (pq.isPdfExport && res) {
       const pdf = await generateNavrixPdfBuffer({
         title: 'Withdrawal History Report',
-        subtitle: 'Personal USDT Payout Requests & Settlement Hashes',
+        subtitle: 'Personal USDT Payout Requests, Fees & Settlement Hashes',
         reportType: 'USER_WITHDRAWAL_HISTORY',
         scopeLabel:
           pq.exportScope === 'all'
@@ -235,22 +355,34 @@ export class WithdrawalsService {
         rows: items,
         filenamePrefix: 'navrix-withdrawals-report',
         columns: [
-          { header: 'Withdrawal ID', width: 100, value: (r) => r.withdrawalUid },
+          { header: 'Withdrawal ID', width: 92, value: (r) => r.withdrawalUid },
           {
-            header: 'Amount',
-            width: 85,
+            header: 'Gross',
+            width: 72,
             align: 'right',
-            value: (r) => formatPdfAmount(r.amount, r.asset || 'USDT'),
+            value: (r) => formatPdfAmount(r.amount, 'USDT'),
+          },
+          {
+            header: 'Fee',
+            width: 58,
+            align: 'right',
+            value: (r) => formatPdfAmount(r.feeAmount, 'USDT'),
+          },
+          {
+            header: 'Net',
+            width: 72,
+            align: 'right',
+            value: (r) => formatPdfAmount(r.netAmount, 'USDT'),
           },
           {
             header: 'Source',
-            width: 70,
-            value: (r) => (r.sourceBucket === 'PROFIT' ? 'Profit' : 'Available'),
+            width: 65,
+            value: (r) => formatSourceLabel(r.sourceBucket),
           },
-          { header: 'Destination Wallet', width: 155, value: (r) => r.destinationAddress },
-          { header: 'Outbound Tx Hash', width: 155, value: (r) => r.transactionHash || 'Pending' },
-          { header: 'Status', width: 75, value: (r) => r.status },
-          { header: 'Requested At', width: 95, value: (r) => formatPdfTimestampUtc(r.createdAt) },
+          { header: 'Destination Wallet', width: 120, value: (r) => r.destinationAddress },
+          { header: 'Outbound Tx Hash', width: 115, value: (r) => r.transactionHash || 'Pending' },
+          { header: 'Status', width: 72, value: (r) => r.status },
+          { header: 'Requested At', width: 88, value: (r) => formatPdfTimestampUtc(r.createdAt) },
         ],
       });
       sendPdfResponse(res, pdf, 'navrix-withdrawals-report');
@@ -261,12 +393,15 @@ export class WithdrawalsService {
   }
 
   async getUserWithdrawal(userId: string, uidOrId: string) {
-    const w = await this.prisma.withdrawal.findFirst({
-      where: {
-        userId,
-        OR: [{ withdrawalUid: uidOrId }, { id: uidOrId }],
-      },
-    });
+    const [w, runtime] = await Promise.all([
+      this.prisma.withdrawal.findFirst({
+        where: {
+          userId,
+          OR: [{ withdrawalUid: uidOrId }, { id: uidOrId }],
+        },
+      }),
+      this.settingsService.getRuntimeSettings(),
+    ]);
 
     if (!w) {
       throw new AppException(
@@ -275,7 +410,14 @@ export class WithdrawalsService {
         HttpStatus.NOT_FOUND,
       );
     }
-    return w;
+    const { steps, explorerUrl } = buildWithdrawalTimeline(w, runtime.reviewSlaHours);
+    return {
+      ...w,
+      sourceLabel: formatSourceLabel(w.sourceBucket),
+      networkLabel: formatNetworkLabel(w.network),
+      timeline: steps,
+      explorerUrl,
+    };
   }
 }
 
@@ -290,13 +432,28 @@ export class WithdrawalsController {
   @ApiOperation({
     summary: 'Request a BEP-20 USDT withdrawal and atomically lock available balance',
   })
-  async create(@CurrentUser() user: AuthenticatedUser, @Body() dto: CreateWithdrawalDto) {
-    return this.withdrawalsService.createWithdrawal(user.id, dto);
+  async create(
+    @CurrentUser() user: AuthenticatedUser,
+    @Body() dto: CreateWithdrawalDto,
+    @Req() req: Request,
+  ) {
+    const idemHeader = req.headers['idempotency-key'];
+    const idempotencyKey = Array.isArray(idemHeader) ? idemHeader[0] : idemHeader;
+    return this.withdrawalsService.createWithdrawal(user.id, dto, idempotencyKey);
+  }
+
+  @Get('summary')
+  @ApiOperation({
+    summary:
+      'Consolidated withdrawal eligibility summary, fee configuration & payout security status',
+  })
+  async getSummary(@CurrentUser() user: AuthenticatedUser) {
+    return this.withdrawalsService.getWithdrawalSummary(user.id);
   }
 
   @Get()
   @ApiOperation({
-    summary: 'List withdrawal requests for authenticated user (paginated + PDF export)',
+    summary: 'List withdrawal requests for authenticated user (paginated + CSV/PDF export)',
   })
   async list(
     @CurrentUser() user: AuthenticatedUser,
@@ -311,7 +468,7 @@ export class WithdrawalsController {
   }
 
   @Get(':id')
-  @ApiOperation({ summary: 'Get withdrawal request details' })
+  @ApiOperation({ summary: 'Get withdrawal request details & timeline' })
   async getOne(@CurrentUser() user: AuthenticatedUser, @Param('id') id: string) {
     return this.withdrawalsService.getUserWithdrawal(user.id, id);
   }

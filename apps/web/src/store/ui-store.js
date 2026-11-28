@@ -2,6 +2,8 @@ import { create } from 'zustand';
 export const useUiStore = create((set, get) => ({
   theme: 'dark',
   mobileNavOpen: false,
+  sidebarCollapsed: false,
+  balanceHidden: false,
   accessToken: null,
   user: null,
   hydrated: false,
@@ -17,6 +19,24 @@ export const useUiStore = create((set, get) => ({
     get().setTheme(next);
   },
   setMobileNavOpen: (open) => set({ mobileNavOpen: open }),
+  setSidebarCollapsed: (collapsed) => {
+    if (typeof window !== 'undefined') {
+      localStorage.setItem('navrix_sidebar_collapsed', collapsed ? '1' : '0');
+    }
+    set({ sidebarCollapsed: Boolean(collapsed) });
+  },
+  toggleSidebarCollapsed: () => {
+    get().setSidebarCollapsed(!get().sidebarCollapsed);
+  },
+  setBalanceHidden: (hidden) => {
+    if (typeof window !== 'undefined') {
+      localStorage.setItem('navrix_balance_hidden', hidden ? '1' : '0');
+    }
+    set({ balanceHidden: Boolean(hidden) });
+  },
+  toggleBalanceHidden: () => {
+    get().setBalanceHidden(!get().balanceHidden);
+  },
   setSession: (accessToken, user) => {
     if (typeof window !== 'undefined') {
       if (accessToken) {
@@ -45,6 +65,8 @@ export const useUiStore = create((set, get) => ({
     localStorage.removeItem('navrix_theme');
     const savedToken = sessionStorage.getItem('navrix_access_token');
     const savedUserRaw = sessionStorage.getItem('navrix_user');
+    const savedCollapsed = localStorage.getItem('navrix_sidebar_collapsed') === '1';
+    const savedHidden = localStorage.getItem('navrix_balance_hidden') === '1';
     let parsedUser = null;
     if (savedUserRaw) {
       try {
@@ -55,6 +77,8 @@ export const useUiStore = create((set, get) => ({
     }
     set({
       theme: 'dark',
+      sidebarCollapsed: savedCollapsed,
+      balanceHidden: savedHidden,
       accessToken: savedToken,
       user: parsedUser,
       hydrated: true,

@@ -106,9 +106,10 @@ export async function adminApi<T>(
   }
 
   if (!res.ok || !body.success) {
-    const err = !body.success
-      ? body.error
-      : { code: 'ADMIN_REQUEST_FAILED', message: 'Admin operation failed.' };
+    const err =
+      !body.success && 'error' in body
+        ? body.error
+        : { code: 'ADMIN_REQUEST_FAILED', message: 'Admin operation failed.' };
     throw new AdminApiError(err.code, err.message, res.status);
   }
 

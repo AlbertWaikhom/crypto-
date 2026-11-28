@@ -3,18 +3,33 @@ import * as React from 'react';
 import Link from 'next/link';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
+  Area,
+  Bar,
+  CartesianGrid,
+  Cell,
+  ComposedChart,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts';
+import {
   CalendarClock,
   CheckCircle2,
   Clock,
+  Coins,
   Info,
+  Layers,
   Lock,
   ShieldAlert,
+  Sparkles,
   TrendingUp,
   Wallet,
   X,
 } from 'lucide-react';
 import { Button, EmptyState, formatUsdt, StatusBadge } from '@navrix/ui';
 import { apiRequest, ClientApiError } from '../../../lib/api';
+import { notifyPortfolioUpdated } from '../../../lib/portfolio-events';
 import {
   buildQueryString,
   PaginationBar,
@@ -36,16 +51,11 @@ function computeLockProgress(startDate, maturityDate, status) {
   return { pct, daysLeft };
 }
 
-function formatIndicativeYield(p) {
-  const hasMin = p.indicativeMinRate !== null && p.indicativeMinRate !== undefined;
-  const hasMax = p.indicativeMaxRate !== null && p.indicativeMaxRate !== undefined;
-  if (hasMin && hasMax) {
-    return `${Number(p.indicativeMinRate).toFixed(2)}% – ${Number(p.indicativeMaxRate).toFixed(2)}%`;
-  }
-  if (Number(p.interestRate) > 0) {
-    return `Up to ${Number(p.interestRate).toFixed(2)}%`;
-  }
-  return 'Admin-Controlled Variable';
+function resolvePlanTotalReturn(p) {
+  const totalRate = Number(
+    p.totalReturnRate || p.interestRate || p.indicativeMaxRate || p.indicativeMinRate || 0,
+  );
+  return totalRate;
 }
 
 export default function InvestmentsPage() {
@@ -63,14 +73,14 @@ export default function InvestmentsPage() {
     queryFn: () => apiRequest('/wallet'),
   });
 
+  const { data: portfolio } = useQuery({
+    queryKey: ['my-portfolio-summary'],
+    queryFn: () => apiRequest('/investments/portfolio-summary'),
+  });
+
   const { data: plans = [] } = useQuery({
     queryKey: ['investment-plans'],
     queryFn: () => apiRequest('/investments/plans'),
-  });
-
-  const { data: summaryInvestments = [] } = useQuery({
-    queryKey: ['my-investments-summary'],
-    queryFn: () => apiRequest('/investments'),
   });
 
   const [invPage, setInvPage] = React.useState(1);
@@ -110,18 +120,6 @@ export default function InvestmentsPage() {
     totalPages: 1,
   };
 
-  const totalInvested = React.useMemo(
-    () => summaryInvestments.reduce((acc, i) => acc + Number(i.principalAmount || 0), 0),
-    [summaryInvestments],
-  );
-  const totalYield = React.useMemo(
-    () => summaryInvestments.reduce((acc, i) => acc + Number(i.interestAmount || 0), 0),
-    [summaryInvestments],
-  );
-  const activePositions = summaryInvestments.filter(
-    (i) => i.status === 'ACTIVE' || i.status === 'MATURED',
-  );
-
   const openAllocateModal = (plan) => {
     setAllocatePlan(plan);
     const defaultMin = Math.max(1, Number(plan.minAmount || 50));
@@ -143,18 +141,25 @@ export default function InvestmentsPage() {
         }),
       });
       setAllocatePlan(null);
+      const totalReturnPct = resolvePlanTotalReturn(allocatePlan);
+      const expectedRet = (
+        (Number(created.principalAmount || allocAmount) * totalReturnPct) /
+        100
+      ).toFixed(2);
       setAllocSuccess(
-        `${formatUsdt(created.principalAmount)} USDT locked into ${allocatePlan.name} (${created.investmentUid}). Maturity: ${new Date(created.maturityDate).toLocaleDateString()}.`,
+        `${formatUsdt(created.principalAmount)} USDT locked in ${allocatePlan.name} (${created.investmentUid}). Expected scheduled maturity return: +${expectedRet} USDT by ${new Date(created.maturityDate).toLocaleDateString()}.`,
       );
+      notifyPortfolioUpdated('investment');
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['my-investments'] }),
+        queryClient.invalidateQueries({ queryKey: ['my-portfolio-summary'] }),
         queryClient.invalidateQueries({ queryKey: ['wallet-overview'] }),
       ]);
     } catch (err) {
       setAllocError(
         err instanceof ClientApiError
           ? err.message
-          : 'Unable to lock wallet funds into this vault plan.',
+          : 'Unable to lock available funds into this investment plan.',
       );
     } finally {
       setAllocSubmitting(false);
@@ -162,77 +167,105 @@ export default function InvestmentsPage() {
   };
 
   const availableBal = Number(wallet?.availableBalance || 0);
+  const todayYieldNum = Number(portfolio?.todayYieldAllocation ?? 0);
+  const performanceSeries = portfolio?.performanceSeries || [];
 
   return (
     <div>
+      {/* Header */}
       <div className="mb-4 sm:mb-6 flex flex-wrap items-center justify-between gap-3">
         <div className="min-w-0">
-          <h1 className="text-xl sm:text-2xl font-extrabold">Investments &amp; Yield Vaults</h1>
+          <h1 className="text-xl sm:text-2xl font-extrabold">
+            Investment Plans &amp; My Investments
+          </h1>
           <p className="mt-0.5 text-xs sm:text-sm opacity-70">
-            Lock principal for a fixed plan duration. Credited yield is distributed by platform
-            administration and tracked separately as withdrawable profit.
+            Automated period-based yield allocation schedule with double-entry ledger tracking and
+            automatic principal settlement at maturity.
           </p>
         </div>
-        <Link href="/deposit" className="w-full sm:w-auto">
-          <Button variant="gold" className="w-full sm:w-auto">
-            Deposit USDT
-          </Button>
-        </Link>
+        <div className="flex flex-wrap gap-2 w-full sm:w-auto">
+          <Link href="/interest-history" className="flex-1 sm:flex-initial">
+            <Button variant="secondary" className="w-full">
+              <Coins className="h-4 w-4 text-amber-400" />
+              Yield History
+            </Button>
+          </Link>
+          <Link href="/deposit" className="flex-1 sm:flex-initial">
+            <Button variant="gold" className="w-full">
+              Deposit USDT
+            </Button>
+          </Link>
+        </div>
       </div>
 
-      {/* Investment Overview Cards */}
+      {/* Portfolio KPI Cards */}
       <section className={styles.kpiStrip}>
-        <div className={styles.kpiCard}>
-          <span className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider opacity-65">
-            <span>Available Principal</span>
-            <Wallet className="h-3.5 w-3.5 text-emerald-400" />
-          </span>
-          <span className="font-mono text-lg sm:text-xl font-extrabold text-emerald-400 truncate">
-            {formatUsdt(wallet?.availablePrincipal ?? wallet?.availableBalance)} USDT
-          </span>
-          <span className="text-[11px] opacity-60">Ready to lock or withdraw</span>
-        </div>
-
         <div className={`${styles.kpiCard} ${styles.kpiCardGold}`}>
           <span className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider opacity-65">
-            <span>Locked Vault Capital</span>
+            <span>Invested Capital</span>
             <Lock className="h-3.5 w-3.5 text-amber-400" />
           </span>
           <span className="font-mono text-lg sm:text-xl font-extrabold text-amber-400 truncate">
-            {formatUsdt(wallet?.lockedInvestmentCapital ?? wallet?.investedBalance)} USDT
+            {formatUsdt(portfolio?.investedCapital ?? wallet?.investedBalance)} USDT
           </span>
-          <span className="text-[11px] opacity-60">
-            {activePositions.length} active position{activePositions.length === 1 ? '' : 's'}
+          <span className="text-[11px] opacity-65">
+            {portfolio?.activeInvestmentsCount ?? 0} Active Investments ·{' '}
+            {portfolio?.completedCount ?? 0} Completed
           </span>
         </div>
 
         <div className={styles.kpiCard}>
           <span className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider opacity-65">
-            <span>Total Credited Yield</span>
-            <TrendingUp className="h-3.5 w-3.5 text-emerald-400" />
+            <span>Daily Yield (Today)</span>
+            <TrendingUp
+              className={`h-3.5 w-3.5 ${todayYieldNum < 0 ? 'text-rose-400' : 'text-emerald-400'}`}
+            />
+          </span>
+          <span
+            className={`font-mono text-lg sm:text-xl font-extrabold truncate ${
+              todayYieldNum < 0 ? 'text-rose-400' : 'text-emerald-400'
+            }`}
+          >
+            {todayYieldNum >= 0 ? '+' : ''}
+            {formatUsdt(todayYieldNum)} USDT
+          </span>
+          <span className="text-[11px] opacity-65">
+            {portfolio?.isWeekendNow && todayYieldNum === 0
+              ? 'Weekend Break · Resumes Monday'
+              : 'Scheduled daily allocation (Mon–Fri)'}
+          </span>
+        </div>
+
+        <div className={styles.kpiCard}>
+          <span className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider opacity-65">
+            <span>Total Earnings</span>
+            <Sparkles className="h-3.5 w-3.5 text-emerald-400" />
           </span>
           <span className="font-mono text-lg sm:text-xl font-extrabold text-emerald-400 truncate">
-            +{formatUsdt(totalYield)} USDT
+            +{formatUsdt(portfolio?.totalAccumulatedEarnings ?? wallet?.totalInterestEarned)} USDT
           </span>
-          <span className="text-[11px] opacity-60">
-            Cumulative allocated: {formatUsdt(totalInvested)} USDT
+          <span className="text-[11px] opacity-65">
+            Expected at maturity: {formatUsdt(portfolio?.expectedMaturityReturn ?? 0)} USDT
           </span>
         </div>
 
         <div className={styles.kpiCard}>
           <span className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider opacity-65">
-            <span>Withdrawable Profit</span>
-            <CheckCircle2 className="h-3.5 w-3.5 text-sky-400" />
+            <span>Available Balance</span>
+            <Wallet className="h-3.5 w-3.5 text-sky-400" />
           </span>
           <span className="font-mono text-lg sm:text-xl font-extrabold text-sky-400 truncate">
-            {formatUsdt(wallet?.availableProfit)} USDT
+            {formatUsdt(portfolio?.availableBalance ?? wallet?.availableBalance)} USDT
           </span>
-          <Link
-            href="/withdraw"
-            className="text-[11px] font-semibold text-amber-400 hover:underline"
-          >
-            Withdraw profit →
-          </Link>
+          <div className="flex items-center justify-between text-[11px]">
+            <span className="opacity-65">
+              Withdrawable yield:{' '}
+              {formatUsdt(portfolio?.availableProfit ?? wallet?.availableProfit)}
+            </span>
+            <Link href="/withdraw" className="font-semibold text-amber-400 hover:underline">
+              Withdraw →
+            </Link>
+          </div>
         </div>
       </section>
 
@@ -252,11 +285,120 @@ export default function InvestmentsPage() {
         </div>
       ) : null}
 
-      {/* Available Investment Vault Plans */}
+      {/* Interactive Investment Performance Chart */}
+      <section className={`${styles.listPanel} mb-5`}>
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="text-base sm:text-lg font-bold flex items-center gap-2">
+              <TrendingUp className="h-4 w-4 text-amber-400" />
+              <span>Investment Performance &amp; Scheduled Trajectory</span>
+            </h2>
+            <p className="text-xs opacity-65">
+              Daily settled allocations (green), negative adjustments (red), and projected
+              cumulative period curve (gold).
+            </p>
+          </div>
+          <div className="flex items-center gap-3 text-[11px]">
+            <span className="inline-flex items-center gap-1.5 text-emerald-400">
+              <span className="h-2 w-2 rounded-full bg-emerald-400" /> Positive Allocation
+            </span>
+            <span className="inline-flex items-center gap-1.5 text-rose-400">
+              <span className="h-2 w-2 rounded-full bg-rose-400" /> Adjustment
+            </span>
+            <span className="inline-flex items-center gap-1.5 text-amber-400">
+              <span className="h-2 w-2 rounded-full bg-amber-400" /> Cumulative Return
+            </span>
+          </div>
+        </div>
+
+        {performanceSeries.length === 0 ? (
+          <EmptyState
+            compact
+            title="No Performance Data Yet"
+            description="Select an investment plan below to generate your automated daily yield schedule and live performance trajectory."
+          />
+        ) : (
+          <div className="h-[235px] w-full">
+            <ResponsiveContainer width="100%" height="100%">
+              <ComposedChart
+                data={performanceSeries}
+                margin={{ top: 8, right: 12, left: -12, bottom: 0 }}
+              >
+                <defs>
+                  <linearGradient id="nvPerfCurve" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="5%" stopColor="#F5B82E" stopOpacity={0.34} />
+                    <stop offset="95%" stopColor="#F5B82E" stopOpacity={0.0} />
+                  </linearGradient>
+                </defs>
+                <CartesianGrid
+                  strokeDasharray="3 3"
+                  vertical={false}
+                  stroke="rgba(148, 163, 184, 0.1)"
+                />
+                <XAxis
+                  dataKey="label"
+                  stroke="#64748b"
+                  fontSize={10}
+                  tickLine={false}
+                  axisLine={false}
+                />
+                <YAxis stroke="#64748b" fontSize={10} tickLine={false} axisLine={false} />
+                <Tooltip
+                  contentStyle={{
+                    backgroundColor: 'rgba(11, 17, 32, 0.96)',
+                    borderColor: 'rgba(245, 184, 46, 0.35)',
+                    borderRadius: '10px',
+                    fontSize: '11px',
+                  }}
+                  formatter={(value, name) => {
+                    const num = Number(value);
+                    const lbl =
+                      name === 'cumulativeReturn'
+                        ? 'Cumulative Trajectory'
+                        : name === 'dailySettled'
+                          ? 'Daily Settled Allocation'
+                          : 'Upcoming Scheduled';
+                    return [`${num >= 0 ? '+' : ''}${formatUsdt(num)} USDT`, lbl];
+                  }}
+                />
+                <Bar dataKey="dailySettled" radius={[4, 4, 0, 0]} maxBarSize={18} isAnimationActive>
+                  {performanceSeries.map((entry, idx) => (
+                    <Cell
+                      key={`bar-${entry.date}-${idx}`}
+                      fill={entry.dailySettled < 0 ? '#f43f5e' : '#10b981'}
+                    />
+                  ))}
+                </Bar>
+                <Area
+                  type="monotone"
+                  dataKey="cumulativeReturn"
+                  stroke="#F5B82E"
+                  strokeWidth={2.2}
+                  fill="url(#nvPerfCurve)"
+                  isAnimationActive
+                />
+              </ComposedChart>
+            </ResponsiveContainer>
+          </div>
+        )}
+      </section>
+
+      {/* Investment Plans Grid */}
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+        <h2 className="text-base sm:text-lg font-bold flex items-center gap-2">
+          <Layers className="h-4 w-4 text-amber-400" />
+          <span>Investment Plans</span>
+        </h2>
+        <span className="text-xs opacity-65">
+          Automated daily yield distribution · Original plan terms locked upon investment
+        </span>
+      </div>
+
       {plans.length > 0 ? (
         <section className={styles.plansGrid}>
           {plans.map((p) => {
             const isPaused = Boolean(p.isPaused);
+            const totalReturnPct = resolvePlanTotalReturn(p);
             return (
               <div key={p.code} className={styles.planCard}>
                 <div>
@@ -267,28 +409,45 @@ export default function InvestmentsPage() {
                         <span className="rounded-full bg-rose-500/15 px-2.5 py-0.5 text-[11px] font-bold text-rose-300">
                           PAUSED
                         </span>
-                      ) : null}
-                      <span className="rounded-full bg-amber-500/15 px-2.5 py-0.5 text-[11px] font-bold text-amber-300">
-                        {formatIndicativeYield(p)}
+                      ) : (
+                        <span className="rounded-full bg-sky-500/15 px-2.5 py-0.5 text-[11px] font-bold text-sky-300">
+                          Auto Daily Yield
+                        </span>
+                      )}
+                      <span className="rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-bold text-emerald-300">
+                        {totalReturnPct.toFixed(2)}% Period Return
                       </span>
                     </div>
                   </div>
-                  <h2 className="mt-2 text-base sm:text-lg font-bold">{p.name}</h2>
+                  <h3 className="mt-2 text-base sm:text-lg font-bold">{p.name}</h3>
                   <p className="mt-1 text-xs opacity-75 leading-relaxed">{p.description}</p>
                 </div>
 
                 <div className="space-y-2.5 border-t border-slate-700/50 pt-3">
                   <div className="grid grid-cols-2 gap-2 text-xs">
                     <div className="rounded-lg bg-slate-900/50 border border-slate-800/70 p-2">
-                      <div className="text-[10px] uppercase opacity-60">Lock Duration</div>
+                      <div className="text-[10px] uppercase opacity-60">Duration &amp; Lock</div>
                       <div className="mt-0.5 font-mono font-bold text-amber-300">
                         {p.durationDays} Days
                       </div>
                     </div>
                     <div className="rounded-lg bg-slate-900/50 border border-slate-800/70 p-2">
-                      <div className="text-[10px] uppercase opacity-60">Allocation Range</div>
+                      <div className="text-[10px] uppercase opacity-60">Investment Range</div>
                       <div className="mt-0.5 font-mono font-bold">
-                        {formatUsdt(p.minAmount, 0)} – {formatUsdt(p.maxAmount, 0)} USDT
+                        {formatUsdt(p.minAmount, 0)} – {formatUsdt(p.maxAmount, 0)}{' '}
+                        {p.supportedAssets || 'USDT'}
+                      </div>
+                    </div>
+                    <div className="rounded-lg bg-slate-900/50 border border-slate-800/70 p-2">
+                      <div className="text-[10px] uppercase opacity-60">Total Period Return</div>
+                      <div className="mt-0.5 font-mono font-bold text-emerald-400">
+                        {totalReturnPct.toFixed(2)}% ({p.durationDays}d)
+                      </div>
+                    </div>
+                    <div className="rounded-lg bg-slate-900/50 border border-slate-800/70 p-2">
+                      <div className="text-[10px] uppercase opacity-60">Min Withdrawal</div>
+                      <div className="mt-0.5 font-mono font-bold text-sky-300">
+                        {formatUsdt(p.minProfitWithdrawal ?? 20, 0)} {p.supportedAssets || 'USDT'}
                       </div>
                     </div>
                   </div>
@@ -296,8 +455,9 @@ export default function InvestmentsPage() {
                   <div className="flex items-start gap-1.5 text-[11px] text-slate-400">
                     <ShieldAlert className="h-3.5 w-3.5 text-amber-400 shrink-0 mt-0.5" />
                     <span>
-                      Indicative range only — yield is manually audited &amp; credited by admin.
-                      Principal locked for full {p.durationDays}-day period.
+                      {p.yieldSchedule === 'EVERY_DAY'
+                        ? `Yield Credit Schedule: Daily (Mon–Sun). Reconciles on Day ${p.durationDays} (subject to disclosed terms & available funding).`
+                        : 'Yield Credit Schedule: Monday–Friday. Yield credits are processed Monday through Friday. No scheduled yields are credited on Saturdays or Sundays.'}
                     </span>
                   </div>
 
@@ -309,12 +469,12 @@ export default function InvestmentsPage() {
                       onClick={() => setDetailPlan(p)}
                     >
                       <Info className="h-3.5 w-3.5" />
-                      View Details
+                      Plan Terms
                     </Button>
                     <div className="flex items-center gap-2">
                       <Link href={`/deposit?plan=${p.code}`}>
                         <Button variant="secondary" size="sm" className="text-xs">
-                          Deposit &amp; Lock
+                          Deposit &amp; Invest
                         </Button>
                       </Link>
                       <Button
@@ -337,12 +497,18 @@ export default function InvestmentsPage() {
         </section>
       ) : null}
 
-      {/* My Investment Positions */}
+      {/* My Investments Table */}
       <section className={styles.listPanel}>
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-          <h2 className="text-base font-bold">Your Investment Positions</h2>
-          <span className="text-xs opacity-65">
-            Principal unlocks cleanly once maturity date is reached
+          <div>
+            <h2 className="text-base font-bold">My Investments</h2>
+            <p className="text-xs opacity-65">
+              Projected vs settled earnings, remaining investment days, and automated maturity
+              unlocks.
+            </p>
+          </div>
+          <span className="font-mono text-xs font-bold text-amber-400">
+            {invPagination.totalRecords} Position{invPagination.totalRecords === 1 ? '' : 's'}
           </span>
         </div>
 
@@ -352,7 +518,7 @@ export default function InvestmentsPage() {
             setInvSearch(val);
             setInvPage(1);
           }}
-          searchPlaceholder="Search INV-ID or vault plan..."
+          searchPlaceholder="Search INV-ID or plan name..."
           statusValue={invStatus}
           onStatusChange={(val) => {
             setInvStatus(val);
@@ -372,15 +538,14 @@ export default function InvestmentsPage() {
           }}
           sortOptions={[
             { value: 'createdAt:desc', label: 'Newest First' },
-            { value: 'createdAt:asc', label: 'Oldest First' },
-            { value: 'principalAmount:desc', label: 'Highest Principal' },
+            { value: 'principalAmount:desc', label: 'Highest Invested' },
             { value: 'maturityDate:asc', label: 'Soonest Maturity' },
           ]}
           pdfConfig={{
             endpoint: '/investments',
             queryParams: invQueryParams,
             mode: 'portal',
-            filenameBase: 'navrix-investments',
+            filenameBase: 'navrix-my-investments',
           }}
           onReset={() => {
             setInvSearch('');
@@ -392,21 +557,21 @@ export default function InvestmentsPage() {
 
         {investments.length === 0 ? (
           <EmptyState
-            title="No Investment Records"
-            description="No investment positions match your current filters, or allocate USDT into a vault plan above."
+            title="No Active Investments Yet"
+            description="Select an Investment Plan above or deposit USDT to launch an automated period investment."
           />
         ) : (
           <>
-            {/* Desktop Table */}
             <div className="hidden lg:block overflow-x-auto">
-              <table className="w-full min-w-[760px] text-left text-sm">
+              <table className="w-full min-w-[880px] text-left text-sm">
                 <thead>
                   <tr className="border-b border-slate-700/60 text-xs uppercase opacity-65">
                     <th className="py-3 pr-4">Investment ID</th>
-                    <th className="py-3 pr-4">Vault Plan</th>
-                    <th className="py-3 pr-4">Locked Principal</th>
-                    <th className="py-3 pr-4">Credited Yield</th>
-                    <th className="py-3 pr-4">Lock Timeline</th>
+                    <th className="py-3 pr-4">Investment Plan</th>
+                    <th className="py-3 pr-4">Invested Capital</th>
+                    <th className="py-3 pr-4">Settled / Expected</th>
+                    <th className="py-3 pr-4">Start &amp; Maturity</th>
+                    <th className="py-3 pr-4">Progress</th>
                     <th className="py-3 pr-4">Status</th>
                     <th className="py-3 text-right">Details</th>
                   </tr>
@@ -418,6 +583,14 @@ export default function InvestmentsPage() {
                       inv.maturityDate,
                       inv.status,
                     );
+                    const settled = Number(inv.accruedYieldNet ?? inv.interestAmount ?? 0);
+                    const expected = Number(
+                      inv.expectedTotalReturn && Number(inv.expectedTotalReturn) > 0
+                        ? inv.expectedTotalReturn
+                        : (Number(inv.principalAmount) *
+                            Number(inv.totalReturnRate || inv.interestRate || 0)) /
+                            100,
+                    );
                     return (
                       <tr
                         key={inv.investmentUid}
@@ -426,24 +599,43 @@ export default function InvestmentsPage() {
                         <td className="py-3.5 pr-4 font-mono text-xs font-bold text-amber-400">
                           {inv.investmentUid}
                         </td>
-                        <td className="py-3.5 pr-4 text-xs font-semibold">
-                          {inv.plan?.name || inv.termsSnapshot?.name || 'Vault Allocation'}
+                        <td className="py-3.5 pr-4 text-xs">
+                          <div className="font-semibold">
+                            {inv.plan?.name || inv.termsSnapshot?.name || 'Investment Plan'}
+                          </div>
+                          <div className="opacity-60 font-mono">
+                            {Number(inv.totalReturnRate || inv.interestRate || 0).toFixed(2)}%
+                            Period
+                          </div>
                         </td>
                         <td className="py-3.5 pr-4 font-mono font-bold">
                           {formatUsdt(inv.principalAmount)} USDT
                         </td>
-                        <td className="py-3.5 pr-4 font-mono text-emerald-400 font-semibold">
-                          +{formatUsdt(inv.interestAmount)} USDT
+                        <td className="py-3.5 pr-4 font-mono text-xs">
+                          <div
+                            className={`font-bold ${
+                              settled < 0 ? 'text-rose-400' : 'text-emerald-400'
+                            }`}
+                          >
+                            {settled >= 0 ? '+' : ''}
+                            {formatUsdt(settled)} USDT
+                          </div>
+                          <div className="text-[11px] opacity-60">
+                            Target: {formatUsdt(expected)} USDT
+                          </div>
                         </td>
-                        <td className="py-3.5 pr-4 min-w-[160px]">
-                          <div className="flex items-center justify-between text-[11px] opacity-75 mb-1">
-                            <span>{new Date(inv.maturityDate).toLocaleDateString()}</span>
+                        <td className="py-3.5 pr-4 text-xs">
+                          <div>{new Date(inv.startDate).toLocaleDateString()}</div>
+                          <div className="opacity-65">
+                            → {new Date(inv.maturityDate).toLocaleDateString()} ({daysLeft}d left)
+                          </div>
+                        </td>
+                        <td className="py-3.5 pr-4 w-32">
+                          <div className="flex justify-between text-[10px] opacity-70 mb-1">
+                            <span>{pct}%</span>
                             <span>
-                              {inv.status === 'COMPLETED'
-                                ? 'Released'
-                                : daysLeft === 0
-                                  ? 'Matured'
-                                  : `${daysLeft}d left`}
+                              {inv.lastYieldDay ?? 0}/
+                              {inv.plan?.durationDays ?? inv.termsSnapshot?.durationDays ?? 30}d
                             </span>
                           </div>
                           <div className={styles.progressTrack}>
@@ -454,10 +646,11 @@ export default function InvestmentsPage() {
                           <StatusBadge status={inv.status} />
                         </td>
                         <td className="py-3.5 text-right">
-                          <Link href={`/investments/${inv.investmentUid}`}>
-                            <Button variant="outline" size="sm">
-                              View
-                            </Button>
+                          <Link
+                            href={`/investments/${inv.investmentUid}`}
+                            className="text-xs font-semibold text-amber-400 hover:underline"
+                          >
+                            View Schedule →
                           </Link>
                         </td>
                       </tr>
@@ -467,7 +660,6 @@ export default function InvestmentsPage() {
               </table>
             </div>
 
-            {/* Mobile & Tablet Cards */}
             <div className="lg:hidden space-y-3">
               {investments.map((inv) => {
                 const { pct, daysLeft } = computeLockProgress(
@@ -475,6 +667,8 @@ export default function InvestmentsPage() {
                   inv.maturityDate,
                   inv.status,
                 );
+                const settled = Number(inv.accruedYieldNet ?? inv.interestAmount ?? 0);
+                const expected = Number(inv.expectedTotalReturn ?? 0);
                 return (
                   <div
                     key={inv.investmentUid}
@@ -487,19 +681,24 @@ export default function InvestmentsPage() {
                       <StatusBadge status={inv.status} />
                     </div>
                     <div className="text-xs font-semibold opacity-90">
-                      {inv.plan?.name || inv.termsSnapshot?.name || 'Vault Allocation'}
+                      {inv.plan?.name || inv.termsSnapshot?.name || 'Investment Plan'}
                     </div>
                     <div className="grid grid-cols-2 gap-2 text-xs pt-0.5">
                       <div>
-                        <div className="text-[10px] uppercase opacity-60">Locked Principal</div>
+                        <div className="text-[10px] uppercase opacity-60">Invested Capital</div>
                         <div className="font-mono font-bold">
                           {formatUsdt(inv.principalAmount)} USDT
                         </div>
                       </div>
                       <div>
-                        <div className="text-[10px] uppercase opacity-60">Credited Yield</div>
-                        <div className="font-mono font-bold text-emerald-400">
-                          +{formatUsdt(inv.interestAmount)} USDT
+                        <div className="text-[10px] uppercase opacity-60">Settled / Expected</div>
+                        <div
+                          className={`font-mono font-bold ${
+                            settled < 0 ? 'text-rose-400' : 'text-emerald-400'
+                          }`}
+                        >
+                          {settled >= 0 ? '+' : ''}
+                          {formatUsdt(settled)} / {formatUsdt(expected)} USDT
                         </div>
                       </div>
                     </div>
@@ -514,7 +713,7 @@ export default function InvestmentsPage() {
                     </div>
                     <Link href={`/investments/${inv.investmentUid}`} className="block pt-1">
                       <Button variant="outline" size="sm" className="w-full">
-                        Inspect Position &amp; Yield Ledger
+                        Inspect Daily Yield Schedule
                       </Button>
                     </Link>
                   </div>
@@ -533,13 +732,13 @@ export default function InvestmentsPage() {
                 setInvPage(1);
               }}
               loading={investmentsLoading}
-              itemLabel="positions"
+              itemLabel="investments"
             />
           </>
         )}
       </section>
 
-      {/* View Vault Details Modal */}
+      {/* Plan Terms Modal */}
       {detailPlan ? (
         <div className={styles.modalBackdrop} onClick={() => setDetailPlan(null)}>
           <div className={styles.modalPanel} onClick={(e) => e.stopPropagation()}>
@@ -559,49 +758,41 @@ export default function InvestmentsPage() {
             <p className="mt-2 text-xs leading-relaxed opacity-80">{detailPlan.description}</p>
             <div className="mt-4 space-y-2 rounded-xl border border-slate-700/60 bg-slate-900/50 p-3.5 text-xs">
               <div className="flex justify-between gap-2">
-                <span className="opacity-65">Lock Period</span>
+                <span className="opacity-65">Capital Lock-In Period</span>
                 <span className="font-mono font-bold">{detailPlan.durationDays} Days</span>
               </div>
               <div className="flex justify-between gap-2">
-                <span className="opacity-65">Deposit Bounds</span>
+                <span className="opacity-65">Investment Bounds</span>
                 <span className="font-mono font-bold">
-                  {formatUsdt(detailPlan.minAmount, 0)} – {formatUsdt(detailPlan.maxAmount, 0)} USDT
+                  {formatUsdt(detailPlan.minAmount, 0)} – {formatUsdt(detailPlan.maxAmount, 0)}{' '}
+                  {detailPlan.supportedAssets || 'USDT'}
                 </span>
               </div>
               <div className="flex justify-between gap-2">
-                <span className="opacity-65">Indicative Cycle Range</span>
-                <span className="font-mono font-bold text-amber-400">
-                  {formatIndicativeYield(detailPlan)}
+                <span className="opacity-65">Total Scheduled Return</span>
+                <span className="font-mono font-bold text-emerald-400">
+                  {resolvePlanTotalReturn(detailPlan).toFixed(2)}% over {detailPlan.durationDays}d
                 </span>
               </div>
               <div className="flex justify-between gap-2">
-                <span className="opacity-65">Cumulative Yield Cap</span>
-                <span className="font-mono font-bold">
-                  {detailPlan.maxCumulativeYieldRate
-                    ? `${Number(detailPlan.maxCumulativeYieldRate).toFixed(2)}% Max`
-                    : 'Governance Controlled'}
-                </span>
+                <span className="opacity-65">Distribution Model</span>
+                <span className="font-mono text-right">Automated Variable Daily Schedule</span>
               </div>
               <div className="flex justify-between gap-2">
-                <span className="opacity-65">Yield Policy</span>
-                <span className="font-mono">
-                  {detailPlan.yieldCreditPolicy || 'ADMIN_MANUAL_CREDIT'}
-                </span>
-              </div>
-              <div className="flex justify-between gap-2">
-                <span className="opacity-65">Supported Assets / Networks</span>
-                <span className="font-mono">
-                  {detailPlan.supportedAssets || 'USDT'} ·{' '}
-                  {detailPlan.supportedNetworks || 'BEP-20'}
+                <span className="opacity-65">Min Profit Withdrawal</span>
+                <span className="font-mono font-bold text-sky-300">
+                  {formatUsdt(detailPlan.minProfitWithdrawal ?? 20, 0)}{' '}
+                  {detailPlan.supportedAssets || 'USDT'}
                 </span>
               </div>
             </div>
-            {detailPlan.termsText ? (
-              <div className="mt-3 rounded-xl border border-slate-700/50 bg-slate-950/60 p-3 text-[11px] leading-relaxed opacity-80">
-                <strong className="block mb-1 text-slate-200">Vault Contract Terms:</strong>
-                {detailPlan.termsText}
-              </div>
-            ) : null}
+            <div className="mt-3 rounded-xl border border-slate-700/50 bg-slate-950/60 p-3 text-[11px] leading-relaxed opacity-85">
+              <strong className="block mb-1 text-slate-200">
+                Disclosures &amp; Settlement Terms:
+              </strong>
+              {detailPlan.termsText ||
+                'Returns follow an automated period schedule with variable daily allocations and negative adjustments reconciled at maturity. Returns are not live trading profits or guaranteed yields and remain subject to disclosed terms and platform funding availability.'}
+            </div>
             <div className="mt-4 flex flex-wrap justify-end gap-2">
               <Button variant="secondary" size="sm" onClick={() => setDetailPlan(null)}>
                 Close
@@ -616,21 +807,21 @@ export default function InvestmentsPage() {
                   openAllocateModal(chosen);
                 }}
               >
-                Allocate Capital
+                Invest Now
               </Button>
             </div>
           </div>
         </div>
       ) : null}
 
-      {/* Allocate Capital from Wallet Modal */}
+      {/* Invest Modal */}
       {allocatePlan ? (
         <div className={styles.modalBackdrop} onClick={() => setAllocatePlan(null)}>
           <div className={styles.modalPanel} onClick={(e) => e.stopPropagation()}>
             <div className="flex items-start justify-between gap-3">
               <div>
                 <div className="font-mono text-xs font-bold text-amber-400">
-                  LOCK PRINCIPAL IN VAULT
+                  START INVESTMENT PLAN
                 </div>
                 <h3 className="mt-0.5 text-lg font-extrabold">{allocatePlan.name}</h3>
               </div>
@@ -644,7 +835,7 @@ export default function InvestmentsPage() {
             </div>
 
             <div className="mt-3 rounded-xl border border-slate-700/60 bg-slate-900/60 p-3 text-xs flex items-center justify-between gap-2">
-              <span className="opacity-70">Your Available Wallet Balance</span>
+              <span className="opacity-70">Your Available Balance</span>
               <span className="font-mono font-extrabold text-emerald-400">
                 {formatUsdt(availableBal)} USDT
               </span>
@@ -653,9 +844,8 @@ export default function InvestmentsPage() {
             {availableBal < Number(allocatePlan.minAmount || 0) ? (
               <div className="mt-3 rounded-xl border border-amber-500/40 bg-amber-500/10 p-3.5 text-xs text-amber-200 space-y-2">
                 <p>
-                  Your Available Wallet balance is below this vault&apos;s minimum of{' '}
-                  <strong>{formatUsdt(allocatePlan.minAmount, 0)} USDT</strong>. Deposit USDT first
-                  to fund this vault.
+                  Available balance is below this plan&apos;s minimum of{' '}
+                  <strong>{formatUsdt(allocatePlan.minAmount, 0)} USDT</strong>.
                 </p>
                 <Link href={`/deposit?plan=${allocatePlan.code}`} className="inline-block">
                   <Button variant="gold" size="sm">
@@ -674,7 +864,7 @@ export default function InvestmentsPage() {
             <form onSubmit={handleAllocateFromWallet} className="mt-4 space-y-4">
               <div>
                 <label className="mb-1.5 block text-xs font-semibold">
-                  Allocation Amount (USDT)
+                  Invested Capital (USDT)
                 </label>
                 <input
                   type="number"
@@ -710,14 +900,24 @@ export default function InvestmentsPage() {
               <div className="rounded-xl border border-amber-500/35 bg-amber-500/10 p-3 text-xs text-amber-100 space-y-1.5">
                 <div className="flex items-center gap-1.5 font-bold text-amber-300">
                   <CalendarClock className="h-4 w-4" />
-                  <span>Capital Lock Preview</span>
+                  <span>Scheduled Maturity Summary</span>
                 </div>
                 <div className="flex justify-between">
-                  <span className="opacity-75">Lock Duration</span>
+                  <span className="opacity-75">Period Duration</span>
                   <span className="font-mono font-bold">{allocatePlan.durationDays} Days</span>
                 </div>
                 <div className="flex justify-between">
-                  <span className="opacity-75">Estimated Maturity Date</span>
+                  <span className="opacity-75">Expected Maturity Return</span>
+                  <span className="font-mono font-bold text-emerald-300">
+                    +
+                    {formatUsdt(
+                      (Number(allocAmount || 0) * resolvePlanTotalReturn(allocatePlan)) / 100,
+                    )}{' '}
+                    USDT ({resolvePlanTotalReturn(allocatePlan).toFixed(2)}%)
+                  </span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="opacity-75">Maturity Release Date</span>
                   <span className="font-mono font-bold">
                     {new Date(
                       Date.now() + Number(allocatePlan.durationDays || 30) * 86400_000,
@@ -725,8 +925,8 @@ export default function InvestmentsPage() {
                   </span>
                 </div>
                 <p className="pt-1 text-[11px] opacity-80 leading-relaxed">
-                  Locked principal cannot be withdrawn until maturity. Credited profits are tracked
-                  separately as Available Profit.
+                  Principal stays locked until maturity. Daily scheduled yield allocations post
+                  automatically subject to disclosed investment terms and funding availability.
                 </p>
               </div>
 
@@ -741,7 +941,7 @@ export default function InvestmentsPage() {
                   disabled={availableBal < Number(allocatePlan.minAmount || 0)}
                 >
                   <Clock className="h-4 w-4" />
-                  Confirm Lock &amp; Invest
+                  Confirm Investment
                 </Button>
               </div>
             </form>

@@ -13,17 +13,14 @@ import {
   Crown,
   FileSpreadsheet,
   Gavel,
-  Layers,
   LayoutDashboard,
   LogOut,
   Menu,
   ScrollText,
   Settings,
   Share2,
-  ShieldAlert,
   TrendingUp,
   Users,
-  Wallet,
   X,
 } from 'lucide-react';
 import { BRAND_CONFIG } from '@navrix/config';
@@ -68,13 +65,6 @@ const ADMIN_GROUPS: AdminNavGroup[] = [
     heading: 'Treasury Ops',
     items: [
       {
-        href: '/admin/wallets',
-        label: 'Wallet Management',
-        icon: Wallet,
-        masterOnly: false,
-        tourId: 'admin-wallets',
-      },
-      {
         href: '/admin/deposits',
         label: 'Deposits Queue',
         icon: ArrowDownToLine,
@@ -95,8 +85,7 @@ const ADMIN_GROUPS: AdminNavGroup[] = [
         masterOnly: false,
         tourId: 'admin-investments',
       },
-      { href: '/admin/vaults', label: 'Vault Management', icon: Layers, masterOnly: false },
-      { href: '/admin/interest', label: 'Yield Management', icon: Coins, masterOnly: false },
+      { href: '/admin/interest', label: 'Automated Yield', icon: Coins, masterOnly: false },
     ],
   },
   {
@@ -141,12 +130,11 @@ const ADMIN_GROUPS: AdminNavGroup[] = [
   {
     heading: 'Governance',
     items: [
-      { href: '/admin/admin-users', label: 'Admin RBAC', icon: ShieldAlert, masterOnly: true },
       {
         href: '/admin/settings',
-        label: 'System Params',
+        label: 'Settings',
         icon: Settings,
-        masterOnly: true,
+        masterOnly: false,
         tourId: 'admin-settings',
       },
     ],
@@ -214,6 +202,7 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
 
   const isMaster = isMasterAdminRole(user.role);
   const isRouteActive = (href: string) => pathname === href || pathname.startsWith(`${href}/`);
+  const isFixedDashboard = pathname === '/admin/dashboard' || pathname === '/admin/master';
 
   const dockItems: MobileDockItem[] = [
     {
@@ -273,14 +262,13 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
       icon: <Menu className="h-[18px] w-[18px]" />,
       active:
         mobileOpen ||
-        isRouteActive('/admin/wallets') ||
-        isRouteActive('/admin/vaults') ||
         isRouteActive('/admin/investments') ||
         isRouteActive('/admin/interest') ||
         isRouteActive('/admin/ledger') ||
         isRouteActive('/admin/blockchain-transactions') ||
         isRouteActive('/admin/audit-logs') ||
-        isRouteActive('/admin/admin-users') ||
+        isRouteActive('/admin/account-deletions') ||
+        isRouteActive('/admin/terminations') ||
         isRouteActive('/admin/settings'),
       onSelect: () => setMobileOpen(!mobileOpen),
     },
@@ -392,8 +380,13 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
           onOpenMobileMenu={() => setMobileOpen(true)}
         />
 
-        <main className={styles.contentScrollArea}>
-          <div className={styles.contentInner}>
+        <main
+          className={cn(
+            styles.contentScrollArea,
+            isFixedDashboard && styles.contentScrollAreaFixed,
+          )}
+        >
+          <div className={cn(styles.contentInner, isFixedDashboard && styles.contentInnerFixed)}>
             <ErrorBoundary>{children}</ErrorBoundary>
             {/* Native Mobile Dock Safe-Area Clearance Spacer across all admin views */}
             <div className={styles.mobileDockClearance} aria-hidden="true" />

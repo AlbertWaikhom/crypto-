@@ -130,9 +130,10 @@ export class CircuitBreakerDto {
 }
 
 export class UpsertPlanDto {
-  @ApiProperty({ example: 'NAVRIX-CORE-30D' })
+  @ApiPropertyOptional({ example: 'NAVRIX-VLT-0001' })
+  @IsOptional()
   @IsString()
-  code!: string;
+  code?: string;
 
   @ApiProperty({ example: 'Core Yield Vault (30 Days)' })
   @IsString()
@@ -143,14 +144,16 @@ export class UpsertPlanDto {
   @IsString()
   description?: string;
 
-  @ApiProperty({ enum: InterestCalculationModel })
+  @ApiPropertyOptional({ enum: InterestCalculationModel })
+  @IsOptional()
   @IsEnum(InterestCalculationModel)
-  interestModel!: InterestCalculationModel;
+  interestModel?: InterestCalculationModel;
 
-  @ApiProperty({ example: 5 })
+  @ApiPropertyOptional({ example: 5 })
+  @IsOptional()
   @Type(() => Number)
   @IsNumber()
-  interestRate!: number;
+  interestRate?: number;
 
   @ApiPropertyOptional()
   @IsOptional()
@@ -170,9 +173,10 @@ export class UpsertPlanDto {
   @IsNumber()
   maxCumulativeYieldRate?: number;
 
-  @ApiProperty({ example: 'MONTHLY' })
+  @ApiPropertyOptional({ example: 'ADMIN_MANUAL' })
+  @IsOptional()
   @IsString()
-  calculationFrequency!: string;
+  calculationFrequency?: string;
 
   @ApiProperty({ example: 30 })
   @Type(() => Number)
@@ -371,6 +375,14 @@ export class AdminController {
     return this.adminService.rejectDeposit(id, dto.reason, this.buildMeta(user, req));
   }
 
+  @Get('investments/plan-overview')
+  @ApiOperation({
+    summary: 'Dynamic vault plan tabs, counts & overview metrics for Yield Management',
+  })
+  async getYieldPlanOverview(@Req() req: Request) {
+    return this.adminService.getYieldPlanOverview(req.query as Record<string, unknown>);
+  }
+
   @Get('investments')
   @ApiOperation({ summary: 'List all customer investment records (paginated + PDF export)' })
   async getInvestments(@Req() req: Request, @Res({ passthrough: true }) res: Response) {
@@ -385,6 +397,18 @@ export class AdminController {
     return this.adminService.listInterestRecords(req.query as Record<string, unknown>, res);
   }
 
+  @Get('investment-plans/next-code')
+  @ApiOperation({ summary: 'Preview next auto-generated NAVRIX-VLT-XXXX vault code' })
+  async previewNextVaultCode() {
+    return this.adminService.previewNextVaultCode();
+  }
+
+  @Get('investment-plans/wallet-assets')
+  @ApiOperation({ summary: 'List active receiving wallet assets & networks for vault creation' })
+  async getVaultWalletAssets() {
+    return this.adminService.getVaultWalletAssets();
+  }
+
   @Get('investment-plans')
   @ApiOperation({
     summary: 'List configurable investment vault plans with live allocation telemetry',
@@ -394,24 +418,24 @@ export class AdminController {
   }
 
   @Post('investment-plans')
-  @ApiOperation({ summary: 'Create or update a configurable investment interest plan' })
+  @ApiOperation({ summary: 'Create a configurable investment vault plan' })
   async upsertPlan(
     @CurrentUser() user: AuthenticatedUser,
     @Body() dto: UpsertPlanDto,
     @Req() req: Request,
   ) {
-    return this.adminService.upsertInvestmentPlan(dto, this.buildMeta(user, req));
+    return this.adminService.createOrUpsertInvestmentPlan(dto, this.buildMeta(user, req));
   }
 
   @Put('investment-plans/:code')
-  @ApiOperation({ summary: 'Update an existing vault plan by code' })
+  @ApiOperation({ summary: 'Update an existing vault plan (code remains immutable)' })
   async updatePlan(
     @CurrentUser() user: AuthenticatedUser,
     @Param('code') code: string,
     @Body() dto: UpsertPlanDto,
     @Req() req: Request,
   ) {
-    return this.adminService.upsertInvestmentPlan({ ...dto, code }, this.buildMeta(user, req));
+    return this.adminService.updateInvestmentPlan(code, dto, this.buildMeta(user, req));
   }
 
   @Patch('investment-plans/:code/status')
@@ -509,6 +533,29 @@ export class AdminController {
     @Req() req: Request,
   ) {
     return this.adminService.rejectWithdrawal(id, dto.reason, this.buildMeta(user, req));
+  }
+
+  @Post('withdrawals/:id/processing')
+  @ApiOperation({ summary: 'Mark approved withdrawal as PROCESSING (broadcast in progress)' })
+  async processingWithdrawal(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id') id: string,
+    @Req() req: Request,
+  ) {
+    return this.adminService.markWithdrawalProcessing(id, this.buildMeta(user, req));
+  }
+
+  @Post('withdrawals/:id/fail')
+  @ApiOperation({
+    summary: 'Mark withdrawal FAILED after checking chain/ledger and atomically refund escrow',
+  })
+  async failWithdrawal(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id') id: string,
+    @Body() dto: RejectReasonDto,
+    @Req() req: Request,
+  ) {
+    return this.adminService.failWithdrawal(id, dto.reason, this.buildMeta(user, req));
   }
 
   @Post('withdrawals/:id/complete')

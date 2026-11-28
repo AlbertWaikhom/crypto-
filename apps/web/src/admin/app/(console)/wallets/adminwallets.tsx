@@ -160,7 +160,7 @@ const SUPPORTED_WALLET_OPTIONS: WalletNetworkOption[] = [
   },
 ];
 
-export default function AdminWalletsPage() {
+export default function AdminWalletsPage({ embedded = false }: { embedded?: boolean }) {
   const queryClient = useQueryClient();
   const [search, setSearch] = React.useState('');
   const [modalOpen, setModalOpen] = React.useState(false);
@@ -374,17 +374,29 @@ export default function AdminWalletsPage() {
     <div className={styles.container}>
       {/* Header */}
       <div className={styles.header}>
-        <div className="min-w-0 flex-1">
-          <h1 className={styles.headerTitle}>
-            <Wallet className="h-5 w-5 sm:h-6 sm:w-6 text-amber-400 shrink-0" />
-            <span>Platform Receiving Wallets</span>
-          </h1>
-          <p className={styles.headerDesc}>
-            Manage multiple receiving wallet addresses across networks (USDT BEP20, TRC20, ERC20,
-            USDC, BTC, ETH). Only active wallets are presented to investors during deposit
-            allocation.
-          </p>
-        </div>
+        {!embedded ? (
+          <div className="min-w-0 flex-1">
+            <h1 className={styles.headerTitle}>
+              <Wallet className="h-5 w-5 sm:h-6 sm:w-6 text-amber-400 shrink-0" />
+              <span>Platform Receiving Wallets</span>
+            </h1>
+            <p className={styles.headerDesc}>
+              Manage multiple receiving wallet addresses across networks (USDT BEP20, TRC20, ERC20,
+              USDC, BTC, ETH). Only active wallets are presented to investors during deposit
+              allocation.
+            </p>
+          </div>
+        ) : (
+          <div className="min-w-0 flex-1">
+            <h2 className="text-base sm:text-lg font-bold text-white flex items-center gap-2">
+              <Wallet className="h-5 w-5 text-amber-400 shrink-0" />
+              <span>Platform Receiving Wallets</span>
+            </h2>
+            <p className="mt-0.5 text-xs text-slate-400">
+              Manage active multi-network receiving addresses visible during investor deposits.
+            </p>
+          </div>
+        )}
 
         <Button
           type="button"

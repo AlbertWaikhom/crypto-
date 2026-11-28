@@ -31,17 +31,17 @@ function resolveAdminTitle(pathname: string): { title: string; subtitle: string 
   }
   if (clean.startsWith('/vaults')) {
     return {
-      title: 'Investment Vault Management',
-      subtitle: 'Plan Terms, Caps & Lifecycle Control',
+      title: 'Investment Plan Management',
+      subtitle: 'Period Return Schedules, Lock Terms & Automation',
     };
   }
   if (clean.startsWith('/investments')) {
-    return { title: 'Investment Vaults Registry', subtitle: 'Active Customer Allocations' };
+    return { title: 'Investment Registry', subtitle: 'Active Investor Positions & Maturities' };
   }
   if (clean.startsWith('/interest')) {
     return {
-      title: 'Investment Yield Management',
-      subtitle: 'Manual Profit Credits & Maturity Release',
+      title: 'Automated Yield Management',
+      subtitle: 'Period Return Scheduler, Liabilities & Audit Logs',
     };
   }
   if (clean.startsWith('/users')) {
@@ -69,7 +69,10 @@ function resolveAdminTitle(pathname: string): { title: string; subtitle: string 
     };
   }
   if (clean.startsWith('/settings')) {
-    return { title: 'Platform System Settings', subtitle: 'Runtime Thresholds & Vault Parameters' };
+    return {
+      title: 'Platform Settings',
+      subtitle: 'Admin Assignment, Wallets, Vaults & Runtime Governance',
+    };
   }
   return { title: 'Operations Command Deck', subtitle: 'Live MySQL Treasury & 24h SLA Telemetry' };
 }

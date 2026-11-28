@@ -29,7 +29,8 @@ export type PrismaTransactionClient = Prisma.TransactionClient;
  */
 export async function nextReadableUid(
   tx: PrismaTransactionClient | PrismaClient,
-  entityCode: 'USR' | 'DEP' | 'INV' | 'WDR' | 'LED' | 'INT' | 'COM' | 'REF' | 'DEL' | 'TRM',
+  entityCode:
+    'USR' | 'DEP' | 'INV' | 'WDR' | 'LED' | 'INT' | 'COM' | 'REF' | 'DEL' | 'TRM' | 'YRUN',
   includeDate = true,
   now: Date = new Date(),
 ): Promise<string> {

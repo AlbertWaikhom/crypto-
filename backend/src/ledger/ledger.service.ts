@@ -413,14 +413,31 @@ export class LedgerService {
     params: {
       userId: string;
       amount: Prisma.Decimal;
-      sourceBucket?: 'PROFIT' | 'AUTO';
+      sourceBucket?: 'PROFIT' | 'PRINCIPAL' | 'AUTO';
     },
   ) {
     const wallet = await this.lockUserWallet(tx, params.userId, 'USDT');
-    if (params.sourceBucket === 'PROFIT' && wallet.availableProfit.lt(params.amount)) {
+    const zero = new Prisma.Decimal(0);
+    const clampedProfit = Prisma.Decimal.min(
+      wallet.availableBalance,
+      Prisma.Decimal.max(zero, wallet.availableProfit),
+    );
+    const availablePrincipal = Prisma.Decimal.max(
+      zero,
+      wallet.availableBalance.minus(clampedProfit),
+    );
+
+    if (params.sourceBucket === 'PROFIT' && clampedProfit.lt(params.amount)) {
       throw new AppException(
         'INSUFFICIENT_AVAILABLE_PROFIT',
-        `Insufficient withdrawable profit. Available profit: ${wallet.availableProfit.toFixed(2)} USDT.`,
+        `Insufficient withdrawable profit. Available profit: ${clampedProfit.toFixed(2)} USDT.`,
+        HttpStatus.BAD_REQUEST,
+      );
+    }
+    if (params.sourceBucket === 'PRINCIPAL' && availablePrincipal.lt(params.amount)) {
+      throw new AppException(
+        'INSUFFICIENT_AVAILABLE_PRINCIPAL',
+        `Insufficient unlocked principal. Available principal: ${availablePrincipal.toFixed(2)} USDT.`,
         HttpStatus.BAD_REQUEST,
       );
     }
@@ -446,10 +463,9 @@ export class LedgerService {
     const profitPortion =
       params.sourceBucket === 'PROFIT'
         ? params.amount
-        : Prisma.Decimal.min(
-            params.amount,
-            Prisma.Decimal.max(new Prisma.Decimal(0), wallet.availableProfit),
-          );
+        : params.sourceBucket === 'PRINCIPAL'
+          ? zero
+          : Prisma.Decimal.min(params.amount, clampedProfit);
 
     const updatedWallet = await tx.wallet.update({
       where: { id: wallet.id },

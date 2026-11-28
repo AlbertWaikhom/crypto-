@@ -12,6 +12,7 @@ import cookieParser from 'cookie-parser';
 import helmet from 'helmet';
 import multer from 'multer';
 import nodemailer from 'nodemailer';
+import cron from 'node-cron';
 import * as QRCode from 'qrcode';
 import * as bcrypt from 'bcryptjs';
 import * as jwt from 'jsonwebtoken';
@@ -81,6 +82,52 @@ import {
   generateNavrixPdfBuffer,
   sendPdfResponse,
 } from './common/pdf-export';
+import {
+  applyInterestRecordPlanFilter,
+  buildAdminInvestmentWhere,
+  buildSimplifiedPlanFields,
+  computeEffectiveMinProfitWithdrawal,
+  generateNextVaultCode,
+  getActiveWalletAssetsSummary,
+  getAdminYieldPlanOverview,
+  peekNextVaultCode,
+  resolveAndValidatePlanAssetNetwork,
+  VaultValidationError,
+} from './common/investment-overview';
+import {
+  applyManualYieldCorrectionInternal,
+  countWeekdayAndWeekendDays,
+  getAdminAutomatedYieldOverview,
+  getConfiguredBusinessTimezone,
+  getUserInvestmentPortfolioSummary,
+  isEligibleYieldDay,
+  isWeekendDateInTimezone,
+  normalizeYieldScheduleMode,
+  runAutomatedYieldSweep,
+  seedScheduleRowsForInvestment,
+  settleScheduleItemInternal,
+  YieldEngineCallbacks,
+} from './common/yield-engine';
+import {
+  getConsolidatedPortfolioOverview,
+  getPortfolioPerformanceSeries,
+  getPortfolioUnifiedActivity,
+  invalidateUserPortfolioCache,
+  searchUserPortalContent,
+} from './common/portfolio-analytics';
+import {
+  buildWithdrawalsCsv,
+  buildWithdrawalSummary,
+  buildWithdrawalTimeline,
+  checkWithdrawalRateLimit,
+  computeWithdrawalFeeBreakdown,
+  formatNetworkLabel,
+  formatSourceLabel,
+  normalizeSourceBucket,
+  parseWithdrawalFeeConfig,
+  resolveWithdrawalSourceDeduction,
+  verifyWithdrawalSecurityChallenge,
+} from './common/withdrawal-service';
 
 // Safe BigInt JSON serialization for block numbers
 (BigInt.prototype as unknown as { toJSON?: () => string }).toJSON = function () {
@@ -557,6 +604,102 @@ async function sendOtpEmail(params: {
     `\n📧 [NAVRIX OTP DISPATCH] To: ${params.to} | Purpose: ${params.purpose} | 6-Digit Code: ${formattedCode} (valid ${params.expiresMinutes}m)\n`,
   );
   return { deliveredVia: 'DEV_PREVIEW' };
+}
+
+async function sendYieldNotificationEmail(params: {
+  to: string;
+  name: string;
+  investmentUid: string;
+  planName: string;
+  dayNumber: number | null;
+  durationDays: number;
+  amount: string;
+  ratePct: string;
+  isAdjustment: boolean;
+  totalSettled: string;
+  periodKey: string;
+}): Promise<void> {
+  const baseUrl = getPublicPortalBaseUrl();
+  const isNeg = params.amount.startsWith('-');
+  const html = renderInstitutionalEmail({
+    badge: params.isAdjustment
+      ? isNeg
+        ? 'Scheduled Yield Adjustment'
+        : 'Authorized Yield Adjustment'
+      : `Daily Yield Allocation · Day ${params.dayNumber ?? ''}`,
+    badgeColor: isNeg ? '#fb7185' : '#34d399',
+    title: isNeg
+      ? `Yield Adjustment Recorded (${params.amount} USDT)`
+      : `Daily Yield Settled (${params.amount} USDT)`,
+    subtitle: `${params.planName} (${params.investmentUid})`,
+    greeting: `Hello ${params.name || 'Investor'},`,
+    introHtml: isNeg
+      ? `A scheduled negative yield adjustment of <strong>${escapeHtml(params.amount)} USDT (${escapeHtml(params.ratePct)})</strong> has been applied for <strong>${escapeHtml(params.periodKey)}</strong> according to your investment plan schedule.`
+      : `A scheduled yield allocation of <strong>${escapeHtml(params.amount)} USDT (${escapeHtml(params.ratePct)})</strong> has been settled into your withdrawable earnings balance for <strong>${escapeHtml(params.periodKey)}</strong>.`,
+    rows: [
+      { label: 'Investment ID', value: params.investmentUid, mono: true, accent: '#f5b82e' },
+      { label: 'Investment Plan', value: params.planName },
+      { label: 'Period Reference', value: params.periodKey, mono: true },
+      {
+        label: 'Allocation Amount',
+        value: `${params.amount} USDT (${params.ratePct})`,
+        accent: isNeg ? '#fb7185' : '#34d399',
+      },
+      { label: 'Cumulative Settled Earnings', value: `${params.totalSettled} USDT`, mono: true },
+    ],
+    ctaLabel: 'View Yield History',
+    ctaUrl: `${baseUrl}/interest-history`,
+    footerNote:
+      'Yield allocations represent scheduled period plan distributions recorded on our double-entry ledger, not live market trading profits or guaranteed returns.',
+  });
+
+  await dispatchHtmlEmail({
+    to: params.to,
+    subject: `${BRAND_CONFIG.name}: ${params.amount} USDT ${params.isAdjustment ? 'Yield Adjustment' : 'Daily Yield Settled'} (${params.investmentUid})`,
+    html,
+  });
+}
+
+async function sendMaturitySettlementEmail(params: {
+  to: string;
+  name: string;
+  investmentUid: string;
+  principalReleased: string;
+  totalSettledEarnings: string;
+  ledgerUid: string;
+}): Promise<void> {
+  const baseUrl = getPublicPortalBaseUrl();
+  const html = renderInstitutionalEmail({
+    badge: 'Investment Maturity Settled',
+    badgeColor: '#34d399',
+    title: 'Investment Period Completed & Principal Unlocked',
+    subtitle: `Double-Entry Maturity Settlement (${params.investmentUid})`,
+    greeting: `Hello ${params.name || 'Investor'},`,
+    introHtml:
+      'Your investment period has reached maturity. All scheduled yield allocations have been reconciled and your locked invested capital has been released to your <strong>Available Balance</strong>.',
+    rows: [
+      { label: 'Investment ID', value: params.investmentUid, mono: true, accent: '#f5b82e' },
+      {
+        label: 'Principal Released',
+        value: `${params.principalReleased} USDT`,
+        mono: true,
+        accent: '#34d399',
+      },
+      { label: 'Total Settled Earnings', value: `${params.totalSettledEarnings} USDT`, mono: true },
+      { label: 'Ledger Reference', value: params.ledgerUid, mono: true },
+      { label: 'Status', value: 'COMPLETED', accent: '#34d399' },
+    ],
+    ctaLabel: 'Open Investment Portfolio',
+    ctaUrl: `${baseUrl}/investments`,
+    footerNote:
+      'Both your released principal and any remaining settled earnings in Available Profit are now eligible for new investments or withdrawal subject to minimum withdrawal rules.',
+  });
+
+  await dispatchHtmlEmail({
+    to: params.to,
+    subject: `${BRAND_CONFIG.name}: Investment Matured & Settled (${params.investmentUid})`,
+    html,
+  });
 }
 
 async function sendAccountWelcomeAndAdminSignupEmails(params: {
@@ -1101,6 +1244,7 @@ async function getRuntimeSettings() {
     withdrawalsEnabled: (map.WITHDRAWALS_ENABLED ?? 'true') === 'true',
     maintenanceMode: (map.MAINTENANCE_MODE ?? 'false') === 'true',
     autoReleaseMaturedPrincipal: (map.AUTO_RELEASE_MATURED_PRINCIPAL ?? 'true') === 'true',
+    ...parseWithdrawalFeeConfig(map),
   };
 }
 
@@ -1189,18 +1333,73 @@ async function lockUserWallet(tx: PrismaTransactionClient, userId: string, asset
   return tx.wallet.findUniqueOrThrow({ where: { id: wallet.id } });
 }
 
+function getYieldEngineCallbacks(): YieldEngineCallbacks {
+  return {
+    nextReadableUid,
+    lockUserWallet,
+    recordAudit,
+    notifyUser,
+    sendYieldEmail: sendYieldNotificationEmail,
+  };
+}
+
 /**
  * Releases a single MATURED (or newly matured ACTIVE) investment's locked principal
- * back to the user's Available Principal balance with a balanced double-entry ledger pair
- * and DB unique idempotency protection so principal is never released twice.
+ * back to the user's Available Principal balance after ensuring due daily yield schedules
+ * are settled and reconciling any negative profit-adjustment carry cleanly.
  */
 async function releaseInvestmentPrincipalInternal(
   investmentId: string,
   options: { adminId?: string | null; actorRole?: string | null; reason?: string } = {},
 ) {
-  return prisma.$transaction(async (tx) => {
+  // Settle any remaining eligible prior-weekday daily yield rows BEFORE releasing maturity principal
+  const tz = getConfiguredBusinessTimezone();
+  const invCheck = await prisma.investment.findUnique({
+    where: { id: investmentId },
+    select: {
+      id: true,
+      status: true,
+      maturityDate: true,
+      yieldSchedule: true,
+      termsSnapshot: true,
+      plan: { select: { yieldSchedule: true } },
+    },
+  });
+  if (
+    invCheck &&
+    (invCheck.status === InvestmentStatus.MATURED || invCheck.maturityDate <= new Date())
+  ) {
+    const mode = normalizeYieldScheduleMode(
+      invCheck.yieldSchedule ??
+        (invCheck.termsSnapshot as Record<string, unknown> | null)?.yieldSchedule ??
+        invCheck.plan?.yieldSchedule,
+    );
+    const duePending = await prisma.investmentDailySchedule.findMany({
+      where: {
+        investmentId: invCheck.id,
+        status: { in: ['PENDING', 'FAILED'] },
+        scheduledDate: { lte: new Date() },
+      },
+      orderBy: { dayNumber: 'asc' },
+      select: { id: true, scheduledDate: true },
+    });
+    const cb = getYieldEngineCallbacks();
+    for (const s of duePending) {
+      if (!isEligibleYieldDay(s.scheduledDate, mode, tz)) continue;
+      await settleScheduleItemInternal(prisma, s.id, cb, {
+        allowWeekdayCatchupForMaturity: true,
+      }).catch(() => undefined);
+    }
+  }
+
+  let maturityEmailParams: Parameters<typeof sendMaturitySettlementEmail>[0] | null = null;
+
+  const txResult = await prisma.$transaction(async (tx) => {
     await tx.$queryRaw`SELECT id FROM investments WHERE id = ${investmentId} FOR UPDATE`;
-    const inv = await tx.investment.findUnique({ where: { id: investmentId } });
+    const inv = await tx.investment.findUnique({
+      where: { id: investmentId },
+      include: { user: { select: { email: true, name: true } } },
+    });
     if (!inv) {
       throw new ApiError('INVESTMENT_NOT_FOUND', 'Investment record not found.', 404);
     }
@@ -1232,6 +1431,7 @@ async function releaseInvestmentPrincipalInternal(
         data: {
           status: InvestmentStatus.COMPLETED,
           maturedAt: inv.maturedAt || now,
+          maturitySettledAt: inv.maturitySettledAt || now,
           principalReleasedAt: inv.principalReleasedAt || now,
           principalReleaseLedgerId: inv.principalReleaseLedgerId || existingCredit.ledgerUid,
         },
@@ -1254,7 +1454,7 @@ async function releaseInvestmentPrincipalInternal(
         referenceType: 'INVESTMENT_VAULT',
         referenceId: inv.investmentUid,
         idempotencyKey: `maturity:release:debit:${inv.id}`,
-        description: `Unlocked matured principal from vault ${inv.investmentUid}`,
+        description: `Unlocked matured capital from ${inv.investmentUid}`,
         createdById: options.adminId || null,
       },
     });
@@ -1279,6 +1479,38 @@ async function releaseInvestmentPrincipalInternal(
       },
     });
 
+    let availAfterRelease = wallet.availableBalance.plus(principal);
+    let carryRemaining = new Prisma.Decimal(wallet.profitAdjustmentCarry ?? 0);
+
+    // Reconcile any unabsorbed negative adjustment deficit against released balance at maturity
+    if (carryRemaining.lt(0)) {
+      const deficitAbs = carryRemaining.abs();
+      const reconcileAmt = Prisma.Decimal.min(availAfterRelease, deficitAbs);
+      if (reconcileAmt.gt(0)) {
+        const adjUid = await nextReadableUid(tx, 'LED', true);
+        await tx.ledgerEntry.create({
+          data: {
+            ledgerUid: adjUid,
+            userId: inv.userId,
+            walletId: wallet.id,
+            transactionType: LedgerTransactionType.ADJUSTMENT,
+            direction: LedgerDirection.DEBIT,
+            asset: inv.asset || 'USDT',
+            amount: reconcileAmt,
+            balanceBefore: totalEquity,
+            balanceAfter: totalEquity.minus(reconcileAmt),
+            referenceType: 'INVESTMENT',
+            referenceId: inv.investmentUid,
+            idempotencyKey: `maturity:carry:${inv.id}`,
+            description: `Final maturity settlement reconciliation for prior negative adjustment shortfall (-${reconcileAmt.toFixed(2)} USDT)`,
+            createdById: options.adminId || null,
+          },
+        });
+        availAfterRelease = availAfterRelease.minus(reconcileAmt);
+        carryRemaining = carryRemaining.plus(reconcileAmt);
+      }
+    }
+
     const nextInvested = Prisma.Decimal.max(
       new Prisma.Decimal(0),
       wallet.investedBalance.minus(principal),
@@ -1287,18 +1519,26 @@ async function releaseInvestmentPrincipalInternal(
       where: { id: wallet.id },
       data: {
         investedBalance: nextInvested,
-        availableBalance: wallet.availableBalance.plus(principal),
+        availableBalance: availAfterRelease,
+        profitAdjustmentCarry: carryRemaining,
         version: { increment: 1 },
       },
     });
+
+    const settledEarningsVal =
+      Number(inv.accruedYieldNet || 0) !== 0
+        ? new Prisma.Decimal(inv.accruedYieldNet)
+        : new Prisma.Decimal(inv.interestAmount || 0);
 
     const updatedInv = await tx.investment.update({
       where: { id: inv.id },
       data: {
         status: InvestmentStatus.COMPLETED,
         maturedAt: inv.maturedAt || now,
+        maturitySettledAt: now,
         principalReleasedAt: now,
         principalReleaseLedgerId: creditUid,
+        nextYieldAt: null,
       },
     });
 
@@ -1306,15 +1546,16 @@ async function releaseInvestmentPrincipalInternal(
       {
         adminId: options.adminId || null,
         actorRole: options.actorRole || 'SYSTEM',
-        action: AuditAction.PRINCIPAL_RELEASED,
+        action: AuditAction.INVESTMENT_MATURITY_SETTLED,
         targetType: 'INVESTMENT',
         targetId: inv.investmentUid,
         oldValue: { status: inv.status },
         newValue: {
           status: InvestmentStatus.COMPLETED,
           principalReleased: principal.toFixed(2),
+          settledEarnings: settledEarningsVal.toFixed(2),
           ledgerUid: creditUid,
-          reason: options.reason || 'Maturity reached',
+          reason: options.reason || 'Maturity reached & settled',
         },
       },
       tx,
@@ -1323,16 +1564,36 @@ async function releaseInvestmentPrincipalInternal(
     await notifyUser(
       {
         userId: inv.userId,
-        eventType: NotificationEventType.PRINCIPAL_RELEASED,
-        title: 'Vault Maturity — Principal Released',
-        message: `Your investment ${inv.investmentUid} has matured. ${principal.toFixed(2)} USDT principal has been released to your Available Balance.`,
+        eventType: NotificationEventType.INVESTMENT_MATURITY_SETTLED,
+        title: 'Investment Matured — Settlement Completed',
+        message: `Your investment ${inv.investmentUid} has completed maturity. ${principal.toFixed(2)} USDT capital unlocked to Available Balance (total settled yield: ${settledEarningsVal.toFixed(2)} USDT).`,
         metadata: { investmentUid: inv.investmentUid, ledgerUid: creditUid },
       },
       tx,
     );
 
+    if (inv.user?.email) {
+      maturityEmailParams = {
+        to: inv.user.email,
+        name: inv.user.name || 'Investor',
+        investmentUid: inv.investmentUid,
+        principalReleased: principal.toFixed(2),
+        totalSettledEarnings: settledEarningsVal.toFixed(2),
+        ledgerUid: creditUid,
+      };
+    }
+
     return { alreadyReleased: false, investment: updatedInv, ledgerEntry: creditEntry };
   });
+
+  if (maturityEmailParams) {
+    sendMaturitySettlementEmail(maturityEmailParams).catch(() => undefined);
+  }
+  if (!txResult.alreadyReleased && txResult.investment?.userId) {
+    invalidateUserPortfolioCache(txResult.investment.userId);
+  }
+
+  return txResult;
 }
 
 /**
@@ -1346,8 +1607,10 @@ async function processDueInvestmentMaturities(userIdFilter?: string) {
     const now = new Date();
     const dueActive = await prisma.investment.findMany({
       where: {
-        status: InvestmentStatus.ACTIVE,
-        maturityDate: { lte: now },
+        OR: [
+          { status: InvestmentStatus.ACTIVE, maturityDate: { lte: now } },
+          { status: InvestmentStatus.MATURED, principalReleasedAt: null },
+        ],
         ...(userIdFilter ? { userId: userIdFilter } : {}),
       },
       select: { id: true, investmentUid: true, userId: true, principalAmount: true },
@@ -1411,6 +1674,28 @@ async function processDueInvestmentMaturities(userIdFilter?: string) {
   } finally {
     if (!userIdFilter) maturityCheckInFlight = false;
   }
+}
+
+const USER_SWEEP_COOLDOWN_MS = 30_000;
+const recentUserSweepAt = new Map<string, number>();
+
+async function ensureRecentUserSweep(userId: string) {
+  const nowMs = Date.now();
+  const prev = recentUserSweepAt.get(userId) || 0;
+  if (nowMs - prev < USER_SWEEP_COOLDOWN_MS) {
+    return;
+  }
+  recentUserSweepAt.set(userId, nowMs);
+  if (recentUserSweepAt.size > 2000) {
+    const oldest = recentUserSweepAt.keys().next().value;
+    if (oldest) recentUserSweepAt.delete(oldest);
+  }
+  const cb = getYieldEngineCallbacks();
+  await runAutomatedYieldSweep(prisma, cb, {
+    triggerType: 'SWEEP_60S',
+    userIdFilter: userId,
+    processMaturities: () => processDueInvestmentMaturities(userId),
+  }).catch(() => undefined);
 }
 
 async function verifyDepositOnChain(params: {
@@ -3972,7 +4257,11 @@ router.get(
       totalCreditedProfit: totalCreditedProfit.toFixed(2),
       withdrawnProfit: withdrawnProfit.toFixed(2),
       minWithdrawal: runtime.minWithdrawal,
-      minProfitWithdrawal: runtime.minWithdrawal,
+      minProfitWithdrawal: await computeEffectiveMinProfitWithdrawal(
+        prisma,
+        req.userId!,
+        runtime.minWithdrawal,
+      ),
       chartSeries,
     });
   }),
@@ -4500,6 +4789,7 @@ router.post(
       targetWallet.paymentInstructions,
     );
 
+    invalidateUserPortfolioCache(req.userId);
     return sendSuccess(
       res,
       {
@@ -4797,6 +5087,48 @@ router.post(
 // 5. INVESTMENTS (/investments)
 // =============================================================================
 router.get(
+  '/portfolio/overview',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    await ensureRecentUserSweep(req.userId!);
+    const overview = await getConsolidatedPortfolioOverview(prisma, req.userId!);
+    return sendSuccess(res, overview);
+  }),
+);
+
+router.get(
+  '/portfolio/performance',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    const range = String(req.query?.range || '30d').toLowerCase();
+    const data = await getPortfolioPerformanceSeries(prisma, req.userId!, range);
+    return sendSuccess(res, data);
+  }),
+);
+
+router.get(
+  '/portfolio/activity',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    const filter = String(req.query?.filter || 'all').toLowerCase();
+    const page = Number(req.query?.page || 1);
+    const limit = Number(req.query?.limit || 5);
+    const data = await getPortfolioUnifiedActivity(prisma, req.userId!, { filter, page, limit });
+    return sendSuccess(res, data);
+  }),
+);
+
+router.get(
+  '/portfolio/search',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    const q = String(req.query?.q || '').trim();
+    const data = await searchUserPortalContent(prisma, req.userId!, q);
+    return sendSuccess(res, data);
+  }),
+);
+
+router.get(
   '/investments/plans',
   asyncHandler(async (_req, res) => {
     const plans = await prisma.investmentPlan.findMany({
@@ -4907,12 +5239,20 @@ router.post(
           maturityDate,
           interestModel: plan.interestModel,
           interestRate: plan.interestRate,
+          yieldSchedule: (plan as any).yieldSchedule || 'WEEKDAYS_ONLY',
           interestAmount: new Prisma.Decimal(0),
           status: InvestmentStatus.ACTIVE,
           termsSnapshot: {
             code: plan.code,
             name: plan.name,
             durationDays: plan.durationDays,
+            calculationFrequency: plan.calculationFrequency,
+            supportedAssets: plan.supportedAssets,
+            supportedNetworks: plan.supportedNetworks,
+            minProfitWithdrawal: plan.minProfitWithdrawal?.toString() ?? '20.00000000',
+            totalReturnRate: plan.totalReturnRate?.toString() ?? plan.interestRate.toString(),
+            autoYieldEnabled: plan.autoYieldEnabled,
+            yieldSchedule: (plan as any).yieldSchedule || 'WEEKDAYS_ONLY',
             indicativeMinRate: plan.indicativeMinRate?.toString() || plan.interestRate.toString(),
             indicativeMaxRate: plan.indicativeMaxRate?.toString() || plan.interestRate.toString(),
             maxCumulativeYieldRate: plan.maxCumulativeYieldRate?.toString() || null,
@@ -4922,6 +5262,8 @@ router.post(
         },
         include: { plan: true, interestRecords: true },
       });
+
+      await seedScheduleRowsForInvestment(tx, investment, plan);
 
       const debitUid = await nextReadableUid(tx, 'LED', true);
       await tx.ledgerEntry.create({
@@ -5013,7 +5355,18 @@ router.post(
       return investment;
     });
 
+    invalidateUserPortfolioCache(req.userId);
     return sendSuccess(res, result, 201);
+  }),
+);
+
+router.get(
+  '/investments/portfolio-summary',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    await ensureRecentUserSweep(req.userId!);
+    const summary = await getUserInvestmentPortfolioSummary(prisma, req.userId!);
+    return sendSuccess(res, summary);
   }),
 );
 
@@ -5021,6 +5374,7 @@ router.get(
   '/investments/interest-history',
   requireAuth,
   asyncHandler(async (req, res) => {
+    await ensureRecentUserSweep(req.userId!);
     const pq = parsePaginationQuery(req.query as Record<string, unknown>, {
       defaultLimit: 10,
       defaultSortBy: 'creditedAt',
@@ -5115,7 +5469,7 @@ router.get(
             header: 'Credited Yield',
             width: 95,
             align: 'right',
-            value: (r) => `+${formatPdfAmount(r.amount, 'USDT')}`,
+            value: (r) => `${Number(r.amount) >= 0 ? '+' : ''}${formatPdfAmount(r.amount, 'USDT')}`,
           },
           { header: 'Credited At', width: 120, value: (r) => formatPdfTimestampUtc(r.creditedAt) },
         ],
@@ -5136,6 +5490,7 @@ router.get(
   '/investments',
   requireAuth,
   asyncHandler(async (req, res) => {
+    await ensureRecentUserSweep(req.userId!);
     const pq = parsePaginationQuery(req.query as Record<string, unknown>, {
       defaultLimit: 10,
       defaultSortBy: 'createdAt',
@@ -5161,6 +5516,7 @@ router.get(
           plan: true,
           deposit: { select: { depositUid: true, requestedAmount: true, verifiedAmount: true } },
           interestRecords: { orderBy: { creditedAt: 'desc' } },
+          dailySchedules: { orderBy: { dayNumber: 'asc' } },
         },
       });
       return sendSuccess(res, items);
@@ -5182,6 +5538,7 @@ router.get(
         plan: true,
         deposit: { select: { depositUid: true, requestedAmount: true, verifiedAmount: true } },
         interestRecords: { orderBy: { creditedAt: 'desc' } },
+        dailySchedules: { orderBy: { dayNumber: 'asc' } },
       },
     });
 
@@ -5242,6 +5599,7 @@ router.get(
   '/investments/:id',
   requireAuth,
   asyncHandler(async (req, res) => {
+    await ensureRecentUserSweep(req.userId!);
     const uidOrId = String(req.params.id);
     const inv = await prisma.investment.findFirst({
       where: {
@@ -5253,6 +5611,9 @@ router.get(
         deposit: true,
         interestRecords: {
           orderBy: { creditedAt: 'desc' },
+        },
+        dailySchedules: {
+          orderBy: { dayNumber: 'asc' },
         },
       },
     });
@@ -5267,18 +5628,42 @@ router.get(
 // =============================================================================
 // 6. WITHDRAWALS (/withdrawals)
 // =============================================================================
+// WITHDRAWALS (SUMMARY + LIST + REQUEST + CSV/PDF EXPORT)
+// =============================================================================
+router.get(
+  '/withdrawals/summary',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    await processDueInvestmentMaturities(req.userId!).catch(() => undefined);
+    const runtime = await getRuntimeSettings();
+    const summary = await buildWithdrawalSummary(prisma, req.userId!, runtime);
+    return sendSuccess(res, summary);
+  }),
+);
+
 router.get(
   '/withdrawals',
   requireAuth,
   asyncHandler(async (req, res) => {
     const pq = parsePaginationQuery(req.query as Record<string, unknown>, {
-      defaultLimit: 10,
+      defaultLimit: 5,
       defaultSortBy: 'createdAt',
-      allowedSortFields: ['createdAt', 'amount', 'status'],
+      allowedSortFields: ['createdAt', 'amount', 'netAmount', 'status'],
     });
+    const exportType = String((req.query as Record<string, unknown>)?.export || '')
+      .trim()
+      .toLowerCase();
+    const isCsvExport = exportType === 'csv';
+    const rawSource = String((req.query as Record<string, unknown>)?.sourceBucket || '')
+      .trim()
+      .toUpperCase();
+
     const where: Prisma.WithdrawalWhereInput = { userId: req.userId! };
     if (pq.status && Object.values(WithdrawalStatus).includes(pq.status as WithdrawalStatus)) {
       where.status = pq.status as WithdrawalStatus;
+    }
+    if (['PROFIT', 'PRINCIPAL', 'AUTO'].includes(rawSource)) {
+      where.sourceBucket = rawSource;
     }
     if (pq.q) {
       where.OR = [
@@ -5290,7 +5675,7 @@ router.get(
     const createdRange = buildDateRangeFilter(pq.dateFrom, pq.dateTo);
     if (createdRange) where.createdAt = createdRange;
 
-    if (!pq.isPaginated && !pq.isPdfExport) {
+    if (!pq.isPaginated && !pq.isPdfExport && !isCsvExport) {
       const items = await prisma.withdrawal.findMany({
         where,
         orderBy: buildDeterministicOrderBy(pq.sortBy, pq.sortOrder),
@@ -5300,10 +5685,9 @@ router.get(
 
     const total = await prisma.withdrawal.count({ where });
     const pagination = buildPaginationMeta(pq.page, pq.limit, total);
-    const take =
-      pq.isPdfExport && pq.exportScope === 'all' ? MAX_PDF_EXPORT_ROWS : pagination.limit;
-    const skip =
-      pq.isPdfExport && pq.exportScope === 'all' ? 0 : (pagination.page - 1) * pagination.limit;
+    const isAllExport = (pq.isPdfExport || isCsvExport) && pq.exportScope === 'all';
+    const take = isAllExport ? MAX_PDF_EXPORT_ROWS : pagination.limit;
+    const skip = isAllExport ? 0 : (pagination.page - 1) * pagination.limit;
 
     const items = await prisma.withdrawal.findMany({
       where,
@@ -5312,13 +5696,26 @@ router.get(
       take,
     });
 
+    if (isCsvExport) {
+      const csv = buildWithdrawalsCsv(items);
+      const stamp = new Date().toISOString().slice(0, 10);
+      res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+      res.setHeader(
+        'Content-Disposition',
+        `attachment; filename="navrix-withdrawals-${stamp}.csv"`,
+      );
+      res.setHeader('Cache-Control', 'no-store');
+      return res.status(200).send(csv);
+    }
+
     if (pq.isPdfExport) {
       const filters: string[] = [];
       if (pq.status) filters.push(`Status=${pq.status}`);
+      if (rawSource) filters.push(`Source=${formatSourceLabel(rawSource)}`);
       if (pq.q) filters.push(`Search="${pq.q}"`);
       const pdf = await generateNavrixPdfBuffer({
         title: 'Withdrawal History Report',
-        subtitle: 'Personal USDT Payout Requests & Settlement Hashes',
+        subtitle: 'Personal USDT Payout Requests, Fees & Settlement Hashes',
         reportType: 'USER_WITHDRAWAL_HISTORY',
         generatedBy: `${req.user.name} (${req.user.publicUid})`,
         scopeLabel:
@@ -5330,22 +5727,34 @@ router.get(
         rows: items,
         filenamePrefix: `navrix-withdrawals-${req.user.publicUid}`,
         columns: [
-          { header: 'Withdrawal ID', width: 100, value: (r) => r.withdrawalUid },
+          { header: 'Withdrawal ID', width: 92, value: (r) => r.withdrawalUid },
           {
-            header: 'Amount',
-            width: 85,
+            header: 'Gross',
+            width: 72,
             align: 'right',
-            value: (r) => formatPdfAmount(r.amount, r.asset || 'USDT'),
+            value: (r) => formatPdfAmount(r.amount, 'USDT'),
+          },
+          {
+            header: 'Fee',
+            width: 58,
+            align: 'right',
+            value: (r) => formatPdfAmount(r.feeAmount, 'USDT'),
+          },
+          {
+            header: 'Net',
+            width: 72,
+            align: 'right',
+            value: (r) => formatPdfAmount(r.netAmount, 'USDT'),
           },
           {
             header: 'Source',
-            width: 70,
-            value: (r) => (r.sourceBucket === 'PROFIT' ? 'Profit' : 'Available'),
+            width: 65,
+            value: (r) => formatSourceLabel(r.sourceBucket),
           },
-          { header: 'Destination Wallet', width: 155, value: (r) => r.destinationAddress },
-          { header: 'Outbound Tx Hash', width: 155, value: (r) => r.transactionHash || 'Pending' },
-          { header: 'Status', width: 75, value: (r) => r.status },
-          { header: 'Requested At', width: 95, value: (r) => formatPdfTimestampUtc(r.createdAt) },
+          { header: 'Destination Wallet', width: 120, value: (r) => r.destinationAddress },
+          { header: 'Outbound Tx', width: 115, value: (r) => r.transactionHash || 'Pending' },
+          { header: 'Status', width: 72, value: (r) => r.status },
+          { header: 'Requested At', width: 88, value: (r) => formatPdfTimestampUtc(r.createdAt) },
         ],
       });
       return sendPdfResponse(res, pdf, 'navrix-withdrawals-report');
@@ -5364,6 +5773,29 @@ router.post(
   '/withdrawals',
   requireAuth,
   asyncHandler(async (req, res) => {
+    const rate = checkWithdrawalRateLimit(req.userId!);
+    if (!rate.allowed) {
+      return sendError(
+        res,
+        'RATE_LIMITED',
+        `Too many withdrawal requests. Please wait ${rate.retryAfterSeconds}s before trying again.`,
+        429,
+      );
+    }
+
+    const rawIdemKey = String(
+      req.headers['idempotency-key'] || req.body?.idempotencyKey || '',
+    ).trim();
+    const scopedIdemKey = rawIdemKey ? `wdr:${req.userId}:${rawIdemKey.slice(0, 110)}` : '';
+    if (scopedIdemKey) {
+      const existingIdem = await prisma.idempotencyRecord.findUnique({
+        where: { key: scopedIdemKey },
+      });
+      if (existingIdem && existingIdem.expiresAt > new Date()) {
+        return res.status(existingIdem.statusCode).json(existingIdem.responseBody);
+      }
+    }
+
     const runtime = await getRuntimeSettings();
     if (runtime.maintenanceMode || !runtime.withdrawalsEnabled) {
       return sendError(
@@ -5371,6 +5803,18 @@ router.post(
         'WITHDRAWALS_TEMPORARILY_PAUSED',
         'Withdrawal requests are temporarily paused by platform administration.',
         503,
+      );
+    }
+
+    const network = String(req.body?.network || 'BNB_SMART_CHAIN')
+      .trim()
+      .toUpperCase();
+    if (network !== 'BNB_SMART_CHAIN') {
+      return sendError(
+        res,
+        'UNSUPPORTED_NETWORK',
+        'Only BNB Smart Chain (BEP-20) is supported for USDT withdrawals.',
+        400,
       );
     }
 
@@ -5384,13 +5828,16 @@ router.post(
         payoutWalletAddress: true,
         payoutWalletNetwork: true,
         payoutWalletLockUntil: true,
+        twoFactorEnabled: true,
+        twoFactorSecretEnc: true,
+        passwordHash: true,
       },
     });
     if (!payoutOwner.payoutWalletAddress) {
       return sendError(
         res,
         'PAYOUT_WALLET_REQUIRED',
-        'Add your withdrawal Wallet ID in Profile Settings before requesting a withdrawal.',
+        'Add your withdrawal Wallet ID in Account Settings before requesting a withdrawal.',
         400,
       );
     }
@@ -5399,7 +5846,7 @@ router.post(
       return sendError(
         res,
         'PAYOUT_WALLET_INVALID',
-        'Your saved Wallet ID is no longer valid. Please update it in Profile Settings.',
+        'Your saved Wallet ID is no longer valid. Please update it in Account Settings.',
         400,
       );
     }
@@ -5413,52 +5860,63 @@ router.post(
       );
     }
 
-    const requestedSource = String(req.body?.sourceBucket || 'AUTO')
-      .trim()
-      .toUpperCase();
-    const sourceBucket = requestedSource === 'PROFIT' ? 'PROFIT' : 'AUTO';
+    const securityCheck = await verifyWithdrawalSecurityChallenge({
+      twoFactorEnabled: payoutOwner.twoFactorEnabled,
+      twoFactorSecretEnc: payoutOwner.twoFactorSecretEnc,
+      passwordHash: payoutOwner.passwordHash,
+      totpCode: req.body?.totpCode,
+      securityPassword: req.body?.securityPassword,
+    });
+    if (!securityCheck.ok) {
+      return sendError(res, securityCheck.code, securityCheck.message, securityCheck.status);
+    }
+
+    const sourceBucket = normalizeSourceBucket(req.body?.sourceBucket);
+
+    const effectiveMinWithdrawal =
+      sourceBucket === 'PROFIT'
+        ? await computeEffectiveMinProfitWithdrawal(prisma, req.userId!, runtime.minWithdrawal)
+        : runtime.minWithdrawal;
 
     if (
       !Number.isFinite(amount) ||
-      amount < runtime.minWithdrawal ||
+      amount <= 0 ||
+      amount < effectiveMinWithdrawal ||
       amount > runtime.maxWithdrawal
     ) {
       return sendError(
         res,
         'WITHDRAWAL_AMOUNT_OUT_OF_RANGE',
-        `Withdrawal amount must be between ${runtime.minWithdrawal} USDT and ${runtime.maxWithdrawal} USDT.`,
+        `${sourceBucket === 'PROFIT' ? 'Earnings withdrawal' : sourceBucket === 'PRINCIPAL' ? 'Principal withdrawal' : 'Withdrawal'} amount must be between ${effectiveMinWithdrawal} USDT and ${runtime.maxWithdrawal} USDT.`,
         400,
       );
     }
 
     const amountDecimal = new Prisma.Decimal(amount.toFixed(8));
+    const feeBreakdown = computeWithdrawalFeeBreakdown(amountDecimal, runtime);
+    if (feeBreakdown.netAmount.lte(0)) {
+      return sendError(
+        res,
+        'WITHDRAWAL_NET_TOO_LOW',
+        `Withdrawal amount must exceed transaction fees (${feeBreakdown.feeAmount.toFixed(2)} USDT).`,
+        400,
+      );
+    }
 
     const created = await prisma.$transaction(async (tx) => {
+      await processDueInvestmentMaturities(req.userId!).catch(() => undefined);
       const wallet = await lockUserWallet(tx, req.userId!, 'USDT');
-      if (sourceBucket === 'PROFIT') {
-        if (wallet.availableProfit.lt(amountDecimal)) {
-          throw new ApiError(
-            'INSUFFICIENT_AVAILABLE_PROFIT',
-            `Insufficient withdrawable profit. Available profit: ${wallet.availableProfit.toFixed(2)} USDT. Locked vault principal cannot be withdrawn before maturity.`,
-            400,
-          );
-        }
-      }
-      if (wallet.availableBalance.lt(amountDecimal)) {
-        throw new ApiError(
-          'INSUFFICIENT_AVAILABLE_BALANCE',
-          `Insufficient available USDT balance. Available: ${wallet.availableBalance.toFixed(2)} USDT. Locked capital (${wallet.investedBalance.toFixed(2)} USDT) remains locked until maturity.`,
-          400,
-        );
+      const allocation = resolveWithdrawalSourceDeduction({
+        sourceBucket,
+        amount: amountDecimal,
+        availableBalance: wallet.availableBalance,
+        availableProfit: wallet.availableProfit,
+      });
+      if (!allocation.ok) {
+        throw new ApiError(allocation.code, allocation.message, 400);
       }
 
-      const profitPortion =
-        sourceBucket === 'PROFIT'
-          ? amountDecimal
-          : Prisma.Decimal.min(
-              amountDecimal,
-              Prisma.Decimal.max(new Prisma.Decimal(0), wallet.availableProfit),
-            );
+      const { profitPortion } = allocation;
 
       await tx.wallet.update({
         where: { id: wallet.id },
@@ -5483,8 +5941,9 @@ router.post(
           amount: amountDecimal,
           profitPortion,
           sourceBucket,
-          feeAmount: new Prisma.Decimal(0),
-          netAmount: amountDecimal,
+          feeAmount: feeBreakdown.feeAmount,
+          networkFee: feeBreakdown.networkFee,
+          netAmount: feeBreakdown.netAmount,
           asset: 'USDT',
           network: payoutOwner.payoutWalletNetwork || 'BNB_SMART_CHAIN',
           destinationAddress: addrCheck.data,
@@ -5497,16 +5956,47 @@ router.post(
           userId: req.userId!,
           eventType: NotificationEventType.WITHDRAWAL_REQUESTED,
           title: 'Withdrawal Request Submitted',
-          message: `Your withdrawal request ${withdrawalUid} for ${amountDecimal.toFixed(2)} USDT has been locked for admin review.`,
-          metadata: { withdrawalUid },
+          message: `Your ${formatSourceLabel(sourceBucket).toLowerCase()} withdrawal ${withdrawalUid} (${amountDecimal.toFixed(2)} USDT; Net: ${feeBreakdown.netAmount.toFixed(2)} USDT) has been reserved for review.`,
+          metadata: {
+            withdrawalUid,
+            sourceBucket,
+            feeAmount: feeBreakdown.feeAmount.toFixed(2),
+            netAmount: feeBreakdown.netAmount.toFixed(2),
+          },
         },
         tx,
       );
 
+      if (scopedIdemKey) {
+        const responseBody = {
+          success: true,
+          data: wdr,
+          timestamp: new Date().toISOString(),
+        };
+        await tx.idempotencyRecord
+          .upsert({
+            where: { key: scopedIdemKey },
+            update: {
+              statusCode: 201,
+              responseBody: toJsonSafe(responseBody),
+              expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000),
+            },
+            create: {
+              key: scopedIdemKey,
+              userId: req.userId!,
+              route: 'POST /api/v1/withdrawals',
+              statusCode: 201,
+              responseBody: toJsonSafe(responseBody),
+              expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000),
+            },
+          })
+          .catch(() => undefined);
+      }
+
       return wdr;
     });
 
-    // Send Admin Withdrawal Request Alert to cybercrimebimphal9@gmail.com + User Receipt
+    // Send Admin Withdrawal Request Alert + User Receipt
     sendAdminWithdrawalNotificationEmail({
       user: {
         publicUid: req.user.publicUid,
@@ -5523,6 +6013,7 @@ router.post(
       },
     }).catch((err) => console.warn('[Admin Withdrawal Email Error]:', err));
 
+    invalidateUserPortfolioCache(req.userId);
     return sendSuccess(res, created, 201);
   }),
 );
@@ -5532,16 +6023,26 @@ router.get(
   requireAuth,
   asyncHandler(async (req, res) => {
     const uidOrId = String(req.params.id);
-    const w = await prisma.withdrawal.findFirst({
-      where: {
-        userId: req.userId,
-        OR: [{ withdrawalUid: uidOrId }, { id: uidOrId }],
-      },
-    });
+    const [w, runtime] = await Promise.all([
+      prisma.withdrawal.findFirst({
+        where: {
+          userId: req.userId,
+          OR: [{ withdrawalUid: uidOrId }, { id: uidOrId }],
+        },
+      }),
+      getRuntimeSettings(),
+    ]);
     if (!w) {
       return sendError(res, 'WITHDRAWAL_NOT_FOUND', 'Withdrawal not found.', 404);
     }
-    return sendSuccess(res, w);
+    const { steps, explorerUrl } = buildWithdrawalTimeline(w, runtime.reviewSlaHours);
+    return sendSuccess(res, {
+      ...w,
+      sourceLabel: formatSourceLabel(w.sourceBucket),
+      networkLabel: formatNetworkLabel(w.network),
+      timeline: steps,
+      explorerUrl,
+    });
   }),
 );
 
@@ -7650,6 +8151,7 @@ router.post(
               indicativeMaxRate: plan.indicativeMaxRate?.toString() ?? null,
               maxCumulativeYieldRate: plan.maxCumulativeYieldRate?.toString() ?? null,
               yieldCreditPolicy: plan.yieldCreditPolicy,
+              yieldSchedule: (plan as any).yieldSchedule || 'WEEKDAYS_ONLY',
               minProfitWithdrawal: plan.minProfitWithdrawal?.toString() ?? '10.00000000',
               termsText: plan.termsText || null,
             }
@@ -7667,6 +8169,7 @@ router.post(
             maturityDate: new Date(now.getTime() + durationDays * 86400_000),
             interestModel,
             interestRate,
+            yieldSchedule: (plan as any)?.yieldSchedule || 'WEEKDAYS_ONLY',
             interestAmount: new Prisma.Decimal(0),
             termsSnapshot: termsSnapshot
               ? (termsSnapshot as Prisma.InputJsonValue)
@@ -7674,6 +8177,8 @@ router.post(
             status: InvestmentStatus.ACTIVE,
           },
         });
+
+        await seedScheduleRowsForInvestment(tx, investment, plan || { durationDays, interestRate });
 
         // Multi-Level Referral & Earn System (Automatic distribution up to 10 Levels)
         await distributeMultiLevelReferralCommission(tx, {
@@ -7727,6 +8232,7 @@ router.post(
       return { deposit: updatedDeposit, ledgerEntry, investment };
     });
 
+    invalidateUserPortfolioCache(dep.userId);
     return sendSuccess(res, result);
   }),
 );
@@ -7802,7 +8308,18 @@ router.post(
       return u;
     });
 
+    invalidateUserPortfolioCache(dep.userId);
     return sendSuccess(res, updated);
+  }),
+);
+
+router.get(
+  '/admin/investments/plan-overview',
+  requireAuth,
+  requireAdmin,
+  asyncHandler(async (req, res) => {
+    const overview = await getAdminYieldPlanOverview(prisma, req.query as Record<string, unknown>);
+    return sendSuccess(res, overview);
   }),
 );
 
@@ -7811,31 +8328,23 @@ router.get(
   requireAuth,
   requireAdmin,
   asyncHandler(async (req, res) => {
-    const pq = parsePaginationQuery(req.query as Record<string, unknown>, {
+    const rawQuery = req.query as Record<string, unknown>;
+    const pq = parsePaginationQuery(rawQuery, {
       defaultLimit: 10,
       defaultSortBy: 'createdAt',
       allowedSortFields: [
         'createdAt',
+        'startDate',
         'principalAmount',
         'maturityDate',
         'interestAmount',
         'status',
       ],
     });
-    const where: Prisma.InvestmentWhereInput = {};
-    if (pq.status && Object.values(InvestmentStatus).includes(pq.status as InvestmentStatus)) {
-      where.status = pq.status as InvestmentStatus;
-    }
-    if (pq.q) {
-      where.OR = [
-        { investmentUid: { contains: pq.q } },
-        { user: { is: { email: { contains: pq.q } } } },
-        { user: { is: { name: { contains: pq.q } } } },
-        { user: { is: { publicUid: { contains: pq.q } } } },
-        { plan: { is: { code: { contains: pq.q } } } },
-        { plan: { is: { name: { contains: pq.q } } } },
-      ];
-    }
+    const where = buildAdminInvestmentWhere(pq, rawQuery);
+    const planCodeFilter = String(rawQuery.planCode || '')
+      .trim()
+      .toUpperCase();
 
     const includeObj = {
       user: {
@@ -7887,6 +8396,7 @@ router.get(
 
     if (pq.isPdfExport) {
       const filters: string[] = [];
+      if (planCodeFilter && planCodeFilter !== 'ALL') filters.push(`Vault=${planCodeFilter}`);
       if (pq.status) filters.push(`Status=${pq.status}`);
       if (pq.q) filters.push(`Search="${pq.q}"`);
       const pdf = await generateNavrixPdfBuffer({
@@ -7939,7 +8449,8 @@ router.get(
   requireAuth,
   requireAdmin,
   asyncHandler(async (req, res) => {
-    const pq = parsePaginationQuery(req.query as Record<string, unknown>, {
+    const rawQuery = req.query as Record<string, unknown>;
+    const pq = parsePaginationQuery(rawQuery, {
       defaultLimit: 10,
       defaultSortBy: 'creditedAt',
       allowedSortFields: ['creditedAt', 'amount', 'periodKey'],
@@ -7955,6 +8466,7 @@ router.get(
         { user: { is: { email: { contains: pq.q } } } },
       ];
     }
+    applyInterestRecordPlanFilter(where, rawQuery);
     const creditedRange = buildDateRangeFilter(pq.dateFrom, pq.dateTo);
     if (creditedRange) where.creditedAt = creditedRange;
 
@@ -8004,7 +8516,7 @@ router.get(
             header: 'Credited',
             width: 85,
             align: 'right',
-            value: (r) => `+${formatPdfAmount(r.amount, 'USDT')}`,
+            value: (r) => `${Number(r.amount) >= 0 ? '+' : ''}${formatPdfAmount(r.amount, 'USDT')}`,
           },
           { header: 'Credited At', width: 105, value: (r) => formatPdfTimestampUtc(r.creditedAt) },
         ],
@@ -8022,12 +8534,32 @@ router.get(
 );
 
 router.get(
+  '/admin/investment-plans/next-code',
+  requireAuth,
+  requireAdmin,
+  asyncHandler(async (_req, res) => {
+    const nextCode = await peekNextVaultCode(prisma);
+    return sendSuccess(res, { nextCode });
+  }),
+);
+
+router.get(
+  '/admin/investment-plans/wallet-assets',
+  requireAuth,
+  requireAdmin,
+  asyncHandler(async (_req, res) => {
+    const summary = await getActiveWalletAssetsSummary(prisma);
+    return sendSuccess(res, summary);
+  }),
+);
+
+router.get(
   '/admin/investment-plans',
   requireAuth,
   requireAdmin,
   asyncHandler(async (req, res) => {
     const includeArchived = String(req.query.includeArchived || 'false') === 'true';
-    const [plans, grouped] = await Promise.all([
+    const [plans, grouped, investorRows] = await Promise.all([
       prisma.investmentPlan.findMany({
         where: includeArchived ? undefined : { isArchived: false },
         orderBy: [{ isActive: 'desc' }, { durationDays: 'asc' }, { minAmount: 'asc' }],
@@ -8040,17 +8572,38 @@ router.get(
         _count: { id: true },
         _sum: { principalAmount: true, interestAmount: true },
       }),
+      prisma.investment.findMany({
+        where: {
+          planId: { not: null },
+          status: { in: [InvestmentStatus.ACTIVE, InvestmentStatus.MATURED] },
+        },
+        distinct: ['planId', 'userId'],
+        select: { planId: true, userId: true },
+      }),
     ]);
+
+    const activeInvestorsByPlan: Record<string, number> = {};
+    for (const r of investorRows) {
+      if (!r.planId) continue;
+      activeInvestorsByPlan[r.planId] = (activeInvestorsByPlan[r.planId] || 0) + 1;
+    }
 
     const statsByPlan: Record<
       string,
-      { activeCount: number; totalCount: number; activePrincipal: string; totalInterest: string }
+      {
+        activeCount: number;
+        activeInvestors: number;
+        totalCount: number;
+        activePrincipal: string;
+        totalInterest: string;
+      }
     > = {};
     for (const row of grouped) {
       if (!row.planId) continue;
       if (!statsByPlan[row.planId]) {
         statsByPlan[row.planId] = {
           activeCount: 0,
+          activeInvestors: activeInvestorsByPlan[row.planId] || 0,
           totalCount: 0,
           activePrincipal: '0.00',
           totalInterest: '0.00',
@@ -8074,6 +8627,7 @@ router.get(
       ...p,
       stats: statsByPlan[p.id] || {
         activeCount: 0,
+        activeInvestors: activeInvestorsByPlan[p.id] || 0,
         totalCount: p._count.investments,
         activePrincipal: '0.00',
         totalInterest: '0.00',
@@ -8083,103 +8637,50 @@ router.get(
   }),
 );
 
-function buildPlanMutationData(dto: Record<string, any>) {
-  const minAmountNum = Number(dto.minAmount ?? 0);
-  const maxAmountNum = Number(dto.maxAmount ?? 0);
-  const durationNum = Math.max(1, Math.round(Number(dto.durationDays ?? 30)));
-  const interestRateNum = Number(dto.interestRate ?? 0);
-
-  if (
-    !Number.isFinite(minAmountNum) ||
-    minAmountNum < 0 ||
-    !Number.isFinite(maxAmountNum) ||
-    maxAmountNum < minAmountNum
-  ) {
-    throw new ApiError(
-      'VALIDATION_ERROR',
-      'Maximum deposit must be greater than or equal to minimum deposit.',
-      400,
-    );
-  }
-  if (!Number.isFinite(interestRateNum) || interestRateNum < 0) {
-    throw new ApiError('VALIDATION_ERROR', 'Interest rate / value must be non-negative.', 400);
-  }
-
-  return {
-    name: String(dto.name || '').trim(),
-    description: dto.description ? String(dto.description).trim() : null,
-    interestModel: (dto.interestModel ||
-      InterestCalculationModel.PERCENTAGE) as InterestCalculationModel,
-    interestRate: new Prisma.Decimal(interestRateNum.toFixed(4)),
-    indicativeMinRate:
-      dto.indicativeMinRate !== undefined &&
-      dto.indicativeMinRate !== null &&
-      dto.indicativeMinRate !== ''
-        ? new Prisma.Decimal(Number(dto.indicativeMinRate).toFixed(4))
-        : null,
-    indicativeMaxRate:
-      dto.indicativeMaxRate !== undefined &&
-      dto.indicativeMaxRate !== null &&
-      dto.indicativeMaxRate !== ''
-        ? new Prisma.Decimal(Number(dto.indicativeMaxRate).toFixed(4))
-        : null,
-    maxCumulativeYieldRate:
-      dto.maxCumulativeYieldRate !== undefined &&
-      dto.maxCumulativeYieldRate !== null &&
-      dto.maxCumulativeYieldRate !== ''
-        ? new Prisma.Decimal(Number(dto.maxCumulativeYieldRate).toFixed(4))
-        : null,
-    calculationFrequency: String(dto.calculationFrequency || 'ADMIN_MANUAL')
-      .trim()
-      .toUpperCase(),
-    durationDays: durationNum,
-    minAmount: new Prisma.Decimal(minAmountNum.toFixed(8)),
-    maxAmount: new Prisma.Decimal(maxAmountNum.toFixed(8)),
-    supportedAssets: dto.supportedAssets ? String(dto.supportedAssets).trim() : 'USDT',
-    supportedNetworks: dto.supportedNetworks ? String(dto.supportedNetworks).trim() : 'BEP-20',
-    yieldCreditPolicy: String(dto.yieldCreditPolicy || 'MANUAL_ADMIN')
-      .trim()
-      .toUpperCase(),
-    minProfitWithdrawal:
-      dto.minProfitWithdrawal !== undefined &&
-      dto.minProfitWithdrawal !== null &&
-      dto.minProfitWithdrawal !== ''
-        ? new Prisma.Decimal(Number(dto.minProfitWithdrawal).toFixed(8))
-        : new Prisma.Decimal('10.00000000'),
-    termsText: dto.termsText ? String(dto.termsText).trim() : null,
-    isActive: dto.isActive !== undefined ? Boolean(dto.isActive) : true,
-    isPaused: dto.isPaused !== undefined ? Boolean(dto.isPaused) : false,
-    isArchived: dto.isArchived !== undefined ? Boolean(dto.isArchived) : false,
-  };
-}
-
 router.post(
   '/admin/investment-plans',
   requireAuth,
   requireAdmin,
   asyncHandler(async (req, res) => {
     const dto = req.body || {};
-    const code = String(dto.code || '')
+    const requestedCode = String(dto.code || '')
       .trim()
       .toUpperCase()
       .replace(/[^A-Z0-9_-]/g, '');
-    if (!code || code.length < 3 || !String(dto.name || '').trim()) {
-      return sendError(
-        res,
-        'VALIDATION_ERROR',
-        'Valid vault code (min 3 alphanumeric characters) and plan name are required.',
-        400,
-      );
+
+    if (requestedCode) {
+      if (requestedCode.length < 3) {
+        return sendError(
+          res,
+          'VALIDATION_ERROR',
+          'Vault code must be at least 3 alphanumeric characters.',
+          400,
+        );
+      }
+      const existing = await prisma.investmentPlan.findUnique({ where: { code: requestedCode } });
+      if (existing) {
+        return sendError(
+          res,
+          'DUPLICATE_VAULT_CODE',
+          `Vault code "${requestedCode}" already exists.`,
+          409,
+        );
+      }
     }
 
-    const existing = await prisma.investmentPlan.findUnique({ where: { code } });
-    const data = buildPlanMutationData(dto);
+    const assetNetwork = await resolveAndValidatePlanAssetNetwork(prisma, {
+      supportedAssets: dto.supportedAssets,
+      supportedNetworks: dto.supportedNetworks,
+      isUpdate: false,
+    });
+    const data = buildSimplifiedPlanFields(dto, assetNetwork);
     const meta = getRequestMeta(req);
 
-    const plan = await prisma.investmentPlan.upsert({
-      where: { code },
-      update: data,
-      create: { code, ...data },
+    const plan = await prisma.$transaction(async (tx) => {
+      const finalCode = requestedCode || (await generateNextVaultCode(tx));
+      return tx.investmentPlan.create({
+        data: { code: finalCode, ...data },
+      });
     });
 
     await recordAudit({
@@ -8188,17 +8689,11 @@ router.post(
       action: AuditAction.INVESTMENT_PLAN_UPDATED,
       targetType: 'INVESTMENT_PLAN',
       targetId: plan.code,
-      oldValue: existing
-        ? {
-            name: existing.name,
-            durationDays: existing.durationDays,
-            isActive: existing.isActive,
-            isPaused: existing.isPaused,
-          }
-        : undefined,
       newValue: {
         name: plan.name,
         durationDays: plan.durationDays,
+        supportedAssets: plan.supportedAssets,
+        supportedNetworks: plan.supportedNetworks,
         isActive: plan.isActive,
         isPaused: plan.isPaused,
         maxCumulativeYieldRate: plan.maxCumulativeYieldRate?.toString() || null,
@@ -8206,7 +8701,7 @@ router.post(
       ...meta,
     });
 
-    return sendSuccess(res, plan, existing ? 200 : 201);
+    return sendSuccess(res, plan, 201);
   }),
 );
 
@@ -8220,7 +8715,15 @@ router.put(
     if (!existing) {
       return sendError(res, 'INVESTMENT_PLAN_NOT_FOUND', `Vault plan "${code}" not found.`, 404);
     }
-    const data = buildPlanMutationData({ ...existing, ...(req.body || {}) });
+    const dto = req.body || {};
+    const assetNetwork = await resolveAndValidatePlanAssetNetwork(prisma, {
+      supportedAssets: dto.supportedAssets,
+      supportedNetworks: dto.supportedNetworks,
+      existingAsset: existing.supportedAssets,
+      existingNetwork: existing.supportedNetworks,
+      isUpdate: true,
+    });
+    const data = buildSimplifiedPlanFields(dto, assetNetwork, existing);
     const updated = await prisma.investmentPlan.update({ where: { code }, data });
     const meta = getRequestMeta(req);
     await recordAudit({
@@ -8495,6 +8998,15 @@ router.post(
           status: InvestmentStatus.CANCELLED,
           cancelledAt: new Date(),
           cancelReason: reason,
+          nextYieldAt: null,
+        },
+      });
+
+      await tx.investmentDailySchedule.updateMany({
+        where: { investmentId: fresh.id, status: { in: ['PENDING', 'FAILED'] } },
+        data: {
+          status: 'CANCELLED',
+          errorMessage: `Investment cancelled: ${reason.slice(0, 200)}`,
         },
       });
 
@@ -8526,7 +9038,270 @@ router.post(
       return cancelled;
     });
 
+    invalidateUserPortfolioCache(result.userId);
     return sendSuccess(res, result);
+  }),
+);
+
+router.get(
+  '/admin/yield/overview',
+  requireAuth,
+  requireAdmin,
+  asyncHandler(async (_req, res) => {
+    const overview = await getAdminAutomatedYieldOverview(prisma);
+    return sendSuccess(res, overview);
+  }),
+);
+
+router.get(
+  '/admin/yield/scheduler-logs',
+  requireAuth,
+  requireAdmin,
+  asyncHandler(async (req, res) => {
+    const pq = parsePaginationQuery(req.query as Record<string, unknown>, {
+      defaultLimit: 10,
+      defaultSortBy: 'startedAt',
+      allowedSortFields: ['startedAt', 'completedAt', 'settledCount', 'failedCount', 'status'],
+    });
+    const where: Prisma.YieldJobRunWhereInput = {};
+    if (pq.status) where.status = pq.status;
+    if (pq.q) {
+      where.OR = [{ runUid: { contains: pq.q } }, { triggerType: { contains: pq.q } }];
+    }
+
+    const total = await prisma.yieldJobRun.count({ where });
+    const pagination = buildPaginationMeta(pq.page, pq.limit, total);
+    const items = await prisma.yieldJobRun.findMany({
+      where,
+      orderBy: buildDeterministicOrderBy(pq.sortBy, pq.sortOrder),
+      skip: (pagination.page - 1) * pagination.limit,
+      take: pagination.limit,
+    });
+
+    return sendSuccess(
+      res,
+      {
+        items: items.map((r) => ({
+          ...r,
+          totalYieldDistributed: r.totalYieldDistributed.toFixed(2),
+        })),
+        total,
+        page: pagination.page,
+        limit: pagination.limit,
+        pagination,
+      },
+      200,
+      pagination,
+    );
+  }),
+);
+
+router.get(
+  '/admin/yield/pending-failed',
+  requireAuth,
+  requireAdmin,
+  asyncHandler(async (req, res) => {
+    const pq = parsePaginationQuery(req.query as Record<string, unknown>, {
+      defaultLimit: 10,
+      defaultSortBy: 'scheduledDate',
+      allowedSortFields: ['scheduledDate', 'dayNumber', 'scheduledAmount', 'status'],
+    });
+    const now = new Date();
+    const filterStatus = String(req.query.status || '')
+      .trim()
+      .toUpperCase();
+    const where: Prisma.InvestmentDailyScheduleWhereInput =
+      filterStatus === 'FAILED'
+        ? { status: 'FAILED' }
+        : filterStatus === 'PENDING'
+          ? { status: 'PENDING' }
+          : {
+              OR: [{ status: 'FAILED' }, { status: 'PENDING', scheduledDate: { lte: now } }],
+            };
+    if (pq.q) {
+      where.investment = {
+        is: {
+          OR: [
+            { investmentUid: { contains: pq.q } },
+            { user: { is: { name: { contains: pq.q } } } },
+            { user: { is: { email: { contains: pq.q } } } },
+          ],
+        },
+      };
+    }
+
+    const total = await prisma.investmentDailySchedule.count({ where });
+    const pagination = buildPaginationMeta(pq.page, pq.limit, total);
+    const items = await prisma.investmentDailySchedule.findMany({
+      where,
+      orderBy: buildDeterministicOrderBy(pq.sortBy, pq.sortOrder),
+      skip: (pagination.page - 1) * pagination.limit,
+      take: pagination.limit,
+      include: {
+        investment: {
+          select: {
+            investmentUid: true,
+            principalAmount: true,
+            status: true,
+            user: { select: { publicUid: true, name: true, email: true } },
+            plan: { select: { code: true, name: true } },
+          },
+        },
+      },
+    });
+
+    return sendSuccess(
+      res,
+      { items, total, page: pagination.page, limit: pagination.limit, pagination },
+      200,
+      pagination,
+    );
+  }),
+);
+
+router.post(
+  '/admin/yield/run-now',
+  requireAuth,
+  requireAdmin,
+  asyncHandler(async (req, res) => {
+    const cb = getYieldEngineCallbacks();
+    const summary = await runAutomatedYieldSweep(prisma, cb, {
+      triggerType: 'MANUAL_ADMIN_RUN',
+      triggeredById: req.userId!,
+      processMaturities: () => processDueInvestmentMaturities(),
+    });
+    const meta = getRequestMeta(req);
+    await recordAudit({
+      adminId: req.userId,
+      actorRole: req.user.role,
+      action: AuditAction.YIELD_SCHEDULER_RUN,
+      targetType: 'YIELD_SCHEDULER',
+      targetId: summary.runUid || 'YIELD_SWEEP',
+      newValue: summary,
+      ...meta,
+    });
+    return sendSuccess(res, summary);
+  }),
+);
+
+router.post(
+  '/admin/yield/schedules/:id/retry',
+  requireAuth,
+  requireAdmin,
+  asyncHandler(async (req, res) => {
+    const scheduleId = String(req.params.id);
+    const existing = await prisma.investmentDailySchedule.findUnique({
+      where: { id: scheduleId },
+      include: { investment: { select: { yieldSchedule: true } } },
+    });
+    if (!existing) {
+      return sendError(res, 'SCHEDULE_NOT_FOUND', 'Daily schedule entry not found.', 404);
+    }
+    const tz = getConfiguredBusinessTimezone();
+    const mode = normalizeYieldScheduleMode(existing.investment?.yieldSchedule);
+    if (
+      mode === 'WEEKDAYS_ONLY' &&
+      (isWeekendDateInTimezone(new Date(), tz) ||
+        isWeekendDateInTimezone(existing.scheduledDate, tz))
+    ) {
+      return sendError(
+        res,
+        'WEEKEND_YIELD_EXCLUDED',
+        'Yield credits for Monday–Friday plans are paused on Saturdays and Sundays and resume automatically on Monday.',
+        409,
+      );
+    }
+    const cb = getYieldEngineCallbacks();
+    const result = await settleScheduleItemInternal(prisma, scheduleId, cb);
+    return sendSuccess(res, {
+      settled: result.settled,
+      alreadySettled: Boolean(result.alreadySettled),
+      amount: result.amount.toFixed(2),
+      investmentUid: result.investmentUid || null,
+    });
+  }),
+);
+
+router.get(
+  '/admin/investments/:id/schedule',
+  requireAuth,
+  requireAdmin,
+  asyncHandler(async (req, res) => {
+    const uidOrId = String(req.params.id);
+    const inv = await prisma.investment.findFirst({
+      where: { OR: [{ investmentUid: uidOrId }, { id: uidOrId }] },
+      include: {
+        user: { select: { publicUid: true, name: true, email: true } },
+        plan: { select: { code: true, name: true, durationDays: true, totalReturnRate: true } },
+        dailySchedules: { orderBy: { dayNumber: 'asc' } },
+        interestRecords: { orderBy: { creditedAt: 'desc' } },
+      },
+    });
+    if (!inv) {
+      return sendError(res, 'INVESTMENT_NOT_FOUND', 'Investment not found.', 404);
+    }
+    return sendSuccess(res, inv);
+  }),
+);
+
+router.post(
+  '/admin/investments/:id/adjust',
+  requireAuth,
+  requireAdmin,
+  asyncHandler(async (req, res) => {
+    const uidOrId = String(req.params.id);
+    const direction =
+      String(req.body?.direction || 'CREDIT')
+        .trim()
+        .toUpperCase() === 'DEBIT'
+        ? 'DEBIT'
+        : 'CREDIT';
+    const amountUsdt = Number(req.body?.amount);
+    const periodKey = String(req.body?.periodKey || `ADJ-${Date.now()}`)
+      .trim()
+      .toUpperCase();
+    const reason = String(req.body?.reason || '').trim();
+
+    if (!Number.isFinite(amountUsdt) || amountUsdt <= 0) {
+      return sendError(
+        res,
+        'VALIDATION_ERROR',
+        'Adjustment amount must be greater than zero.',
+        400,
+      );
+    }
+    if (reason.length < 10) {
+      return sendError(
+        res,
+        'ADJUSTMENT_REASON_REQUIRED',
+        'A clear audit reason (minimum 10 characters) is mandatory for manual yield adjustments.',
+        400,
+      );
+    }
+
+    const cb = getYieldEngineCallbacks();
+    try {
+      const result = await applyManualYieldCorrectionInternal(prisma, cb, {
+        investmentUidOrId: uidOrId,
+        direction,
+        amountUsdt,
+        periodKey,
+        reason,
+        adminId: req.userId!,
+        actorRole: req.user.role,
+        meta: getRequestMeta(req),
+      });
+      return sendSuccess(res, result, 201);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to apply adjustment.';
+      if (msg === 'INVESTMENT_NOT_FOUND') {
+        return sendError(res, 'INVESTMENT_NOT_FOUND', 'Investment not found.', 404);
+      }
+      if (msg.includes('already exists')) {
+        return sendError(res, 'DUPLICATE_ADJUSTMENT_PERIOD', msg, 409);
+      }
+      return sendError(res, 'ADJUSTMENT_FAILED', msg, 400);
+    }
   }),
 );
 
@@ -8635,99 +9410,112 @@ router.post(
     }
 
     const meta = getRequestMeta(req);
-    const result = await prisma.$transaction(async (tx) => {
-      const wallet = await lockUserWallet(tx, inv.userId, 'USDT');
-      const totalBefore = wallet.availableBalance
-        .plus(wallet.lockedBalance)
-        .plus(wallet.investedBalance);
-      const totalAfter = totalBefore.plus(calculatedInterest);
+    let result: { interestRecord: any; ledgerEntry: any };
+    try {
+      result = await prisma.$transaction(async (tx) => {
+        const wallet = await lockUserWallet(tx, inv.userId, 'USDT');
+        const totalBefore = wallet.availableBalance
+          .plus(wallet.lockedBalance)
+          .plus(wallet.investedBalance);
+        const totalAfter = totalBefore.plus(calculatedInterest);
 
-      const ledgerUid = await nextReadableUid(tx, 'LED', true);
-      const ledgerEntry = await tx.ledgerEntry.create({
-        data: {
-          ledgerUid,
-          userId: inv.userId,
-          walletId: wallet.id,
-          transactionType: LedgerTransactionType.INTEREST,
-          direction: LedgerDirection.CREDIT,
-          asset: 'USDT',
-          amount: calculatedInterest,
-          balanceBefore: totalBefore,
-          balanceAfter: totalAfter,
-          referenceType: 'INVESTMENT',
-          referenceId: inv.investmentUid,
-          idempotencyKey: `interest:${inv.id}:${periodKey}`,
-          description: description || `Interest credit (${periodKey}) for ${inv.investmentUid}`,
-          createdById: req.userId!,
-        },
-      });
+        const ledgerUid = await nextReadableUid(tx, 'LED', true);
+        const ledgerEntry = await tx.ledgerEntry.create({
+          data: {
+            ledgerUid,
+            userId: inv.userId,
+            walletId: wallet.id,
+            transactionType: LedgerTransactionType.INTEREST,
+            direction: LedgerDirection.CREDIT,
+            asset: 'USDT',
+            amount: calculatedInterest,
+            balanceBefore: totalBefore,
+            balanceAfter: totalAfter,
+            referenceType: 'INVESTMENT',
+            referenceId: inv.investmentUid,
+            idempotencyKey: `interest:${inv.id}:${periodKey}`,
+            description: description || `Interest credit (${periodKey}) for ${inv.investmentUid}`,
+            createdById: req.userId!,
+          },
+        });
 
-      await tx.wallet.update({
-        where: { id: wallet.id },
-        data: {
-          availableBalance: wallet.availableBalance.plus(calculatedInterest),
-          availableProfit: wallet.availableProfit.plus(calculatedInterest),
-          version: { increment: 1 },
-        },
-      });
+        await tx.wallet.update({
+          where: { id: wallet.id },
+          data: {
+            availableBalance: wallet.availableBalance.plus(calculatedInterest),
+            availableProfit: wallet.availableProfit.plus(calculatedInterest),
+            version: { increment: 1 },
+          },
+        });
 
-      const interestUid = await nextReadableUid(tx, 'INT', true);
-      const interestRecord = await tx.interestRecord.create({
-        data: {
-          interestUid,
-          investmentId: inv.id,
-          userId: inv.userId,
-          periodKey,
-          calculationModel,
-          rateApplied: new Prisma.Decimal(rateOrAmount.toFixed(4)),
-          principalSnapshot: inv.principalAmount,
-          amount: calculatedInterest,
-          ledgerEntryId: ledgerEntry.id,
-          status: 'CREDITED',
-          description: description || null,
-          createdById: req.userId!,
-        },
-      });
-
-      await tx.investment.update({
-        where: { id: inv.id },
-        data: { interestAmount: inv.interestAmount.plus(calculatedInterest) },
-      });
-
-      await recordAudit(
-        {
-          adminId: req.userId,
-          actorRole: req.user.role,
-          action: AuditAction.INTEREST_CREATED,
-          targetType: 'INVESTMENT',
-          targetId: inv.investmentUid,
-          newValue: {
+        const interestUid = await nextReadableUid(tx, 'INT', true);
+        const interestRecord = await tx.interestRecord.create({
+          data: {
             interestUid,
+            investmentId: inv.id,
+            userId: inv.userId,
             periodKey,
             calculationModel,
-            rateApplied: rateOrAmount,
-            amount: calculatedInterest.toFixed(2),
-            allowPolicyOverride,
-            overrideReason: allowPolicyOverride ? overrideReason : undefined,
+            rateApplied: new Prisma.Decimal(rateOrAmount.toFixed(4)),
+            principalSnapshot: inv.principalAmount,
+            amount: calculatedInterest,
+            ledgerEntryId: ledgerEntry.id,
+            status: 'CREDITED',
+            description: description || null,
+            createdById: req.userId!,
           },
-          ...meta,
-        },
-        tx,
-      );
+        });
 
-      await notifyUser(
-        {
-          userId: inv.userId,
-          eventType: NotificationEventType.INTEREST_CREDITED,
-          title: 'Yield / Interest Credited',
-          message: `+${calculatedInterest.toFixed(2)} USDT profit credited to your withdrawable profit balance for ${inv.investmentUid}.`,
-          metadata: { investmentUid: inv.investmentUid, interestUid, periodKey },
-        },
-        tx,
-      );
+        await tx.investment.update({
+          where: { id: inv.id },
+          data: { interestAmount: inv.interestAmount.plus(calculatedInterest) },
+        });
 
-      return { interestRecord, ledgerEntry };
-    });
+        await recordAudit(
+          {
+            adminId: req.userId,
+            actorRole: req.user.role,
+            action: AuditAction.INTEREST_CREATED,
+            targetType: 'INVESTMENT',
+            targetId: inv.investmentUid,
+            newValue: {
+              interestUid,
+              periodKey,
+              calculationModel,
+              rateApplied: rateOrAmount,
+              amount: calculatedInterest.toFixed(2),
+              allowPolicyOverride,
+              overrideReason: allowPolicyOverride ? overrideReason : undefined,
+            },
+            ...meta,
+          },
+          tx,
+        );
+
+        await notifyUser(
+          {
+            userId: inv.userId,
+            eventType: NotificationEventType.INTEREST_CREDITED,
+            title: 'Yield / Interest Credited',
+            message: `+${calculatedInterest.toFixed(2)} USDT profit credited to your withdrawable profit balance for ${inv.investmentUid}.`,
+            metadata: { investmentUid: inv.investmentUid, interestUid, periodKey },
+          },
+          tx,
+        );
+
+        return { interestRecord, ledgerEntry };
+      });
+    } catch (err) {
+      if ((err as { code?: string })?.code === 'P2002') {
+        return sendError(
+          res,
+          'DUPLICATE_INTEREST_PERIOD',
+          `Interest for period "${periodKey}" has already been credited.`,
+          409,
+        );
+      }
+      throw err;
+    }
 
     if (req.body?.sendEmail && inv.user?.email) {
       const baseUrl =
@@ -8760,6 +9548,7 @@ router.post(
       }).catch(() => undefined);
     }
 
+    invalidateUserPortfolioCache(inv.userId);
     return sendSuccess(res, result);
   }),
 );
@@ -8777,6 +9566,12 @@ router.get(
     const where: Prisma.WithdrawalWhereInput = {};
     if (pq.status && Object.values(WithdrawalStatus).includes(pq.status as WithdrawalStatus)) {
       where.status = pq.status as WithdrawalStatus;
+    }
+    const rawAdminSource = String((req.query as Record<string, unknown>)?.sourceBucket || '')
+      .trim()
+      .toUpperCase();
+    if (['PROFIT', 'PRINCIPAL', 'AUTO'].includes(rawAdminSource)) {
+      where.sourceBucket = rawAdminSource;
     }
     if (pq.q) {
       where.OR = [
@@ -8926,6 +9721,178 @@ router.post(
       message: `Your withdrawal ${w.withdrawalUid} (${w.amount.toFixed(2)} USDT) has been approved for settlement.`,
     });
 
+    invalidateUserPortfolioCache(w.userId);
+    return sendSuccess(res, updated);
+  }),
+);
+
+router.post(
+  '/admin/withdrawals/:id/processing',
+  requireAuth,
+  requireAdmin,
+  asyncHandler(async (req, res) => {
+    const uidOrId = String(req.params.id);
+    const w = await prisma.withdrawal.findFirst({
+      where: { OR: [{ withdrawalUid: uidOrId }, { id: uidOrId }] },
+    });
+    if (!w) {
+      return sendError(res, 'WITHDRAWAL_NOT_FOUND', 'Withdrawal not found.', 404);
+    }
+    if (
+      !canTransitionWithdrawalStatus(
+        w.status as unknown as DomainWithdrawalStatus,
+        DomainWithdrawalStatus.PROCESSING,
+      )
+    ) {
+      return sendError(
+        res,
+        'INVALID_WITHDRAWAL_TRANSITION',
+        `Cannot mark withdrawal as PROCESSING from status ${w.status}.`,
+        409,
+      );
+    }
+
+    const updated = await prisma.withdrawal.update({
+      where: { id: w.id },
+      data: {
+        status: WithdrawalStatus.PROCESSING,
+        adminId: req.userId!,
+        reviewedAt: w.reviewedAt || new Date(),
+      },
+    });
+
+    const meta = getRequestMeta(req);
+    await recordAudit({
+      adminId: req.userId,
+      actorRole: req.user.role,
+      action: AuditAction.WITHDRAWAL_PROCESSING,
+      targetType: 'WITHDRAWAL',
+      targetId: w.withdrawalUid,
+      oldValue: { status: w.status },
+      newValue: { status: WithdrawalStatus.PROCESSING },
+      ...meta,
+    });
+
+    await notifyUser({
+      userId: w.userId,
+      eventType: NotificationEventType.WITHDRAWAL_PROCESSING,
+      title: 'Withdrawal Payout Processing',
+      message: `Your withdrawal ${w.withdrawalUid} (${w.netAmount.toFixed(2)} USDT net) is currently being broadcasted on BNB Smart Chain.`,
+    });
+
+    invalidateUserPortfolioCache(w.userId);
+    return sendSuccess(res, updated);
+  }),
+);
+
+router.post(
+  '/admin/withdrawals/:id/fail',
+  requireAuth,
+  requireAdmin,
+  asyncHandler(async (req, res) => {
+    const uidOrId = String(req.params.id);
+    const reason = String(req.body?.reason || '').trim();
+    if (reason.length < 5) {
+      return sendError(res, 'INVALID_REASON', 'Provide a failure reason (min 5 characters).', 400);
+    }
+
+    const w = await prisma.withdrawal.findFirst({
+      where: { OR: [{ withdrawalUid: uidOrId }, { id: uidOrId }] },
+    });
+    if (!w) {
+      return sendError(res, 'WITHDRAWAL_NOT_FOUND', 'Withdrawal not found.', 404);
+    }
+    if (
+      !canTransitionWithdrawalStatus(
+        w.status as unknown as DomainWithdrawalStatus,
+        DomainWithdrawalStatus.FAILED,
+      )
+    ) {
+      return sendError(
+        res,
+        'INVALID_WITHDRAWAL_TRANSITION',
+        `Cannot mark withdrawal FAILED from status ${w.status}.`,
+        409,
+      );
+    }
+
+    // Reconcile against recorded blockchain tx / ledger debit before refunding locked escrow
+    const [existingChainTx, existingDebitLedger] = await Promise.all([
+      prisma.blockchainTransaction.findUnique({ where: { withdrawalId: w.id } }),
+      prisma.ledgerEntry.findUnique({ where: { idempotencyKey: `withdrawal:complete:${w.id}` } }),
+    ]);
+    if (existingChainTx?.txSucceeded || existingDebitLedger) {
+      return sendError(
+        res,
+        'WITHDRAWAL_ALREADY_SETTLED_ON_CHAIN',
+        'Cannot fail and refund a withdrawal that already has a verified outbound transaction or ledger debit.',
+        409,
+      );
+    }
+
+    const meta = getRequestMeta(req);
+    const updated = await prisma.$transaction(async (tx) => {
+      const wallet = await lockUserWallet(tx, w.userId, 'USDT');
+      const profitRestore = w.profitPortion || new Prisma.Decimal(0);
+      await tx.wallet.update({
+        where: { id: wallet.id },
+        data: {
+          availableBalance: wallet.availableBalance.plus(w.amount),
+          availableProfit: wallet.availableProfit.plus(profitRestore),
+          lockedBalance: Prisma.Decimal.max(
+            new Prisma.Decimal(0),
+            wallet.lockedBalance.minus(w.amount),
+          ),
+          lockedProfit: Prisma.Decimal.max(
+            new Prisma.Decimal(0),
+            wallet.lockedProfit.minus(profitRestore),
+          ),
+          pendingWithdrawal: Prisma.Decimal.max(
+            new Prisma.Decimal(0),
+            wallet.pendingWithdrawal.minus(w.amount),
+          ),
+          version: { increment: 1 },
+        },
+      });
+
+      const u = await tx.withdrawal.update({
+        where: { id: w.id },
+        data: {
+          status: WithdrawalStatus.FAILED,
+          rejectionReason: reason,
+          adminId: req.userId!,
+          reviewedAt: new Date(),
+        },
+      });
+
+      await recordAudit(
+        {
+          adminId: req.userId,
+          actorRole: req.user.role,
+          action: AuditAction.WITHDRAWAL_FAILED,
+          targetType: 'WITHDRAWAL',
+          targetId: w.withdrawalUid,
+          oldValue: { status: w.status },
+          newValue: { status: WithdrawalStatus.FAILED, reason },
+          ...meta,
+        },
+        tx,
+      );
+
+      await notifyUser(
+        {
+          userId: w.userId,
+          eventType: NotificationEventType.WITHDRAWAL_FAILED,
+          title: 'Withdrawal Failed & Balance Refunded',
+          message: `Withdrawal ${w.withdrawalUid} failed (${reason}). ${w.amount.toFixed(2)} USDT has been returned to your available balance.`,
+        },
+        tx,
+      );
+
+      return u;
+    });
+
+    invalidateUserPortfolioCache(w.userId);
     return sendSuccess(res, updated);
   }),
 );
@@ -9018,6 +9985,7 @@ router.post(
       return u;
     });
 
+    invalidateUserPortfolioCache(w.userId);
     return sendSuccess(res, updated);
   }),
 );
@@ -9162,6 +10130,7 @@ router.post(
       return { withdrawal: updated, ledgerEntry };
     });
 
+    invalidateUserPortfolioCache(w.userId);
     return sendSuccess(res, result);
   }),
 );
@@ -9539,6 +10508,11 @@ app.get('/auth/callback', (req, res, next) => {
   next();
 });
 
+app.use('/api/portfolio', (req, res, next) => {
+  req.url = `/portfolio${req.url === '/' ? '' : req.url}`;
+  return router(req, res, next);
+});
+
 app.use('/api/v1', router);
 
 // Catch unmatched /api/* routes cleanly as JSON 404
@@ -9553,6 +10527,9 @@ app.use((err: any, req: Request, res: Response, next: NextFunction) => {
   }
   if (err instanceof ApiError) {
     return sendError(res, err.code, err.message, err.status, err.details);
+  }
+  if (err instanceof VaultValidationError) {
+    return sendError(res, err.code, err.message, err.statusCode, err.details);
   }
   if (err instanceof AccountDeletionHttpError) {
     return sendError(res, err.code, err.message, err.statusCode, err.details);
@@ -9628,13 +10605,50 @@ async function startUnifiedServer() {
   process.once('SIGTERM', shutdown);
   process.once('SIGINT', shutdown);
 
-  // Start background investment maturity & auto-release sweeper + 24h Account Deletion sweeper (every 60s UTC)
+  // Start automated Weekday-Only Yield Cron (00:00 Mon-Fri) + Weekend Every-Day check in configured business timezone
+  const businessTimezone = getConfiguredBusinessTimezone();
+  const schedulerCallbacks = getYieldEngineCallbacks();
   setTimeout(() => {
-    processDueInvestmentMaturities().catch(() => undefined);
+    runAutomatedYieldSweep(prisma, schedulerCallbacks, {
+      triggerType: 'STARTUP_RECOVERY',
+      processMaturities: () => processDueInvestmentMaturities(),
+    }).catch(() => undefined);
     processExpiredDeletionRequests(prisma).catch(() => undefined);
   }, 5_000).unref();
+
+  const weekdayYieldCron = cron.schedule(
+    '0 0 * * 1-5',
+    () => {
+      runAutomatedYieldSweep(prisma, schedulerCallbacks, {
+        triggerType: 'CRON_DAILY',
+        processMaturities: () => processDueInvestmentMaturities(),
+      }).catch(() => undefined);
+    },
+    { timezone: businessTimezone },
+  );
+  if (typeof (weekdayYieldCron as unknown as { unref?: () => void }).unref === 'function') {
+    (weekdayYieldCron as unknown as { unref: () => void }).unref();
+  }
+
+  const weekendMaintenanceCron = cron.schedule(
+    '5 0 * * 0,6',
+    () => {
+      runAutomatedYieldSweep(prisma, schedulerCallbacks, {
+        triggerType: 'CRON_DAILY',
+        processMaturities: () => processDueInvestmentMaturities(),
+      }).catch(() => undefined);
+    },
+    { timezone: businessTimezone },
+  );
+  if (typeof (weekendMaintenanceCron as unknown as { unref?: () => void }).unref === 'function') {
+    (weekendMaintenanceCron as unknown as { unref: () => void }).unref();
+  }
+
   setInterval(() => {
-    processDueInvestmentMaturities().catch(() => undefined);
+    runAutomatedYieldSweep(prisma, schedulerCallbacks, {
+      triggerType: 'SWEEP_60S',
+      processMaturities: () => processDueInvestmentMaturities(),
+    }).catch(() => undefined);
     processExpiredDeletionRequests(prisma).catch(() => undefined);
   }, 60_000).unref();
 
