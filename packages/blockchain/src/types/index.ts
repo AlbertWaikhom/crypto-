@@ -9,6 +9,7 @@ export type VerificationFailureCode =
   | 'NO_TRANSFER_EVENT'
   | 'WRONG_TOKEN_CONTRACT'
   | 'WRONG_RECIPIENT'
+  | 'WRONG_SENDER'
   | 'WRONG_AMOUNT'
   | 'INSUFFICIENT_CONFIRMATIONS'
   | 'RPC_ERROR';
@@ -28,6 +29,7 @@ export interface BlockchainRuntimeConfig {
 export interface VerifyDepositInput {
   transactionHash: string;
   expectedReceivingAddress: string;
+  expectedSenderAddress?: string;
   expectedTokenContract: string;
   expectedNetwork: BlockchainNetwork;
   expectedAmount: string;
@@ -72,4 +74,3 @@ export interface DepositVerificationResult {
   failureCode?: VerificationFailureCode;
   failureReason?: string;
 }
-

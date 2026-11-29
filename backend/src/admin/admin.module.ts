@@ -527,6 +527,12 @@ export class AdminController {
     return this.adminService.creditInvestmentInterest(id, dto, this.buildMeta(user, req));
   }
 
+  @Get('withdrawals/summary')
+  @ApiOperation({ summary: 'Real-time database summary counts and USDT totals for withdrawals' })
+  async getWithdrawalsSummary() {
+    return this.adminService.getWithdrawalsSummary();
+  }
+
   @Get('withdrawals')
   @ApiOperation({ summary: 'List all withdrawal requests (paginated + PDF export)' })
   async getWithdrawals(@Req() req: Request, @Res({ passthrough: true }) res: Response) {

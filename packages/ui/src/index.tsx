@@ -168,18 +168,18 @@ export function WithdrawalStatusBadge({ status, className }: StatusBadgeProps) {
   let palette = 'bg-slate-500/15 text-slate-300 border-slate-500/30';
   let label = normalized.replace(/_/g, ' ');
 
-  if (normalized === 'COMPLETED') {
+  if (normalized === 'COMPLETED' || normalized === 'PAID') {
     palette = 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35';
-    label = 'Completed';
+    label = 'Paid';
   } else if (normalized === 'PROCESSING') {
     palette = 'bg-sky-500/15 text-sky-300 border-sky-500/35';
     label = 'Processing';
   } else if (normalized === 'APPROVED') {
     palette = 'bg-sky-500/15 text-sky-300 border-sky-500/35';
-    label = 'Approved · Queued';
-  } else if (normalized === 'PENDING_REVIEW') {
+    label = 'Approved';
+  } else if (normalized === 'PENDING_REVIEW' || normalized === 'PENDING') {
     palette = 'bg-amber-500/15 text-amber-300 border-amber-500/35';
-    label = 'Pending Review';
+    label = 'Pending';
   } else if (normalized === 'REJECTED') {
     palette = 'bg-rose-500/15 text-rose-300 border-rose-500/35';
     label = 'Rejected';

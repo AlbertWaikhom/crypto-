@@ -16,6 +16,8 @@ import {
   LayoutDashboard,
   LogOut,
   Menu,
+  PanelLeftClose,
+  PanelLeftOpen,
   ScrollText,
   Settings,
   Share2,
@@ -156,7 +158,9 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
     user,
     hydrated,
     mobileOpen,
+    sidebarCollapsed,
     setMobileOpen,
+    toggleSidebarCollapsed,
     clearAdminSession,
     hydrate,
   } = useAdminStore();
@@ -280,22 +284,33 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
     },
   ];
 
+  const desktopCollapsed = sidebarCollapsed && !mobileOpen;
+
   return (
-    <div className={styles.shell}>
+    <div className={cn(styles.shell, desktopCollapsed && styles.shellCollapsed)}>
       {mobileOpen ? (
         <div className={styles.scrim} onClick={() => setMobileOpen(false)} aria-hidden="true" />
       ) : null}
 
       {/* Visually Separated Fixed Admin Sidebar Panel */}
       <aside
-        className={cn(styles.sidebar, mobileOpen && styles.sidebarOpen)}
+        className={cn(
+          styles.sidebar,
+          desktopCollapsed && styles.sidebarCollapsed,
+          mobileOpen && styles.sidebarOpen,
+        )}
         aria-label="Administrative Navigation"
       >
-        <div className={styles.brandHeader}>
+        <div className={cn(styles.brandHeader, desktopCollapsed && styles.brandHeaderCollapsed)}>
           <Link
             href={isMaster ? '/admin/master' : '/admin/dashboard'}
             onClick={() => setMobileOpen(false)}
             className={styles.brandRow}
+            title={
+              desktopCollapsed
+                ? `${BRAND_CONFIG.name} — ${isMaster ? 'Master Command' : 'Ops Console'}`
+                : undefined
+            }
           >
             <div className={styles.logoFrame}>
               <Image
@@ -306,13 +321,28 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
                 priority
               />
             </div>
-            <div>
-              <div className={styles.brandTitle}>{BRAND_CONFIG.name}</div>
-              <div className={styles.brandRoleSub}>
-                {isMaster ? 'MASTER OPS COMMAND' : 'OPS CONSOLE'}
+            {!desktopCollapsed ? (
+              <div>
+                <div className={styles.brandTitle}>{BRAND_CONFIG.name}</div>
+                <div className={styles.brandRoleSub}>
+                  {isMaster ? 'MASTER OPS COMMAND' : 'OPS CONSOLE'}
+                </div>
               </div>
-            </div>
+            ) : null}
           </Link>
+          <button
+            type="button"
+            onClick={toggleSidebarCollapsed}
+            className={styles.collapseBtn}
+            aria-label={desktopCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+            title={desktopCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+          >
+            {desktopCollapsed ? (
+              <PanelLeftOpen className="h-3.5 w-3.5" />
+            ) : (
+              <PanelLeftClose className="h-3.5 w-3.5" />
+            )}
+          </button>
           <button
             type="button"
             onClick={() => setMobileOpen(false)}
@@ -334,7 +364,11 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
             if (visibleItems.length === 0) return null;
             return (
               <div key={group.heading} className={styles.navGroup}>
-                <div className={styles.navGroupTitle}>{group.heading}</div>
+                {desktopCollapsed ? (
+                  <div className={styles.navDivider} title={group.heading} />
+                ) : (
+                  <div className={styles.navGroupTitle}>{group.heading}</div>
+                )}
                 <nav className={styles.navList}>
                   {visibleItems.map((item) => {
                     const Icon = item.icon;
@@ -345,10 +379,16 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
                         href={item.href}
                         onClick={() => setMobileOpen(false)}
                         data-tour={item.tourId}
-                        className={cn(styles.navLink, active && styles.navLinkActive)}
+                        title={desktopCollapsed ? item.label : undefined}
+                        aria-label={item.label}
+                        className={cn(
+                          styles.navLink,
+                          desktopCollapsed && styles.navLinkCollapsed,
+                          active && styles.navLinkActive,
+                        )}
                       >
                         <Icon className="h-[15px] w-[15px] shrink-0" />
-                        <span className="truncate">{item.label}</span>
+                        {!desktopCollapsed ? <span className="truncate">{item.label}</span> : null}
                       </Link>
                     );
                   })}
@@ -359,26 +399,47 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
         </div>
 
         <div className={styles.sidebarFooter}>
-          <div className={styles.operatorCard}>
-            <div className="flex items-center justify-between gap-1.5">
-              <span className="text-[10px] font-bold text-amber-400">
-                <DecryptedText text={user.uid} />
+          {desktopCollapsed ? (
+            <div
+              className={cn(styles.operatorCard, styles.operatorCardCollapsed)}
+              title={`${user.name} (${user.uid}) · ${user.role}\n${user.email}`}
+            >
+              <span className="text-[10px] font-extrabold text-amber-400">
+                {user.name
+                  .replace(/^\[[^\]]+\]\s*/, '')
+                  .trim()
+                  .split(/\s+/)
+                  .map((p) => p[0])
+                  .join('')
+                  .slice(0, 2)
+                  .toUpperCase()}
               </span>
-              <span className={styles.roleTag}>{user.role}</span>
+              <span className={styles.roleTag}>{isMaster ? 'MA' : 'AD'}</span>
             </div>
-            <div className="mt-0.5 truncate text-xs font-bold">{user.name}</div>
-            <div className="truncate text-[10px] opacity-60">{user.email}</div>
-          </div>
+          ) : (
+            <div className={styles.operatorCard}>
+              <div className="flex items-center justify-between gap-1.5">
+                <span className="text-[10px] font-bold text-amber-400">
+                  <DecryptedText text={user.uid} />
+                </span>
+                <span className={styles.roleTag}>{user.role}</span>
+              </div>
+              <div className="mt-0.5 truncate text-xs font-bold">{user.name}</div>
+              <div className="truncate text-[10px] opacity-60">{user.email}</div>
+            </div>
+          )}
 
           <Button
             type="button"
             variant="ghost"
             size="sm"
             onClick={() => setShowSignOutModal(true)}
-            className={styles.logoutBtn}
+            title={desktopCollapsed ? 'Sign Out' : undefined}
+            aria-label="Sign Out"
+            className={cn(styles.logoutBtn, desktopCollapsed && styles.logoutBtnCollapsed)}
           >
-            <LogOut className="h-3.5 w-3.5" />
-            Sign Out
+            <LogOut className="h-3.5 w-3.5 shrink-0" />
+            {!desktopCollapsed ? 'Sign Out' : null}
           </Button>
         </div>
       </aside>

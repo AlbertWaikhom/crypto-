@@ -1,5 +1,7 @@
 import * as bcrypt from 'bcryptjs';
+import { createBlockchainSuite } from '@navrix/blockchain';
 import { Prisma } from '@navrix/database';
+import { BlockchainMode, BlockchainNetwork } from '@navrix/types';
 import { describe, expect, it } from 'vitest';
 import {
   buildWithdrawalsCsv,
@@ -198,5 +200,71 @@ describe('NAVRIX Withdrawal Service & Security Logic', () => {
     });
     expect(completedTimeline.explorerUrl).toBe(`https://bscscan.com/tx/${txHash}`);
     expect(completedTimeline.steps.every((s) => s.state === 'completed')).toBe(true);
+  });
+
+  it('verifies outbound BEP-20 withdrawal transactions via verifyWithdrawalTransaction and rejects invalid hashes', async () => {
+    const senderWallet = '0x1111111111111111111111111111111111111111';
+    const destWallet = '0x71C7656EC7ab88b098defB751B7401B5f6d8976F';
+    const usdtContract = '0x55d398326f99059fF775485246999027B3197955';
+
+    const suite = createBlockchainSuite({
+      mode: BlockchainMode.MOCK,
+      chainId: 56,
+      usdtContractAddress: usdtContract,
+      receivingWalletAddress: senderWallet,
+      requiredConfirmations: 3,
+    });
+
+    const common = {
+      expectedReceivingAddress: destWallet,
+      expectedSenderAddress: senderWallet,
+      expectedTokenContract: usdtContract,
+      expectedNetwork: BlockchainNetwork.BNB_SMART_CHAIN,
+      expectedAmount: '30.00000000',
+      requiredConfirmations: 3,
+    };
+
+    const valid = await suite.verificationService.verifyWithdrawalTransaction({
+      ...common,
+      transactionHash: `0x1234${'a'.repeat(60)}`,
+    });
+    expect(valid.isValid).toBe(true);
+    expect(valid.txSucceeded).toBe(true);
+
+    const wrongSender = await suite.verificationService.verifyWithdrawalTransaction({
+      ...common,
+      transactionHash: `0xbadf${'a'.repeat(60)}`,
+    });
+    expect(wrongSender.isValid).toBe(false);
+    expect(wrongSender.failureCode).toBe('WRONG_SENDER');
+
+    const wrongRecipient = await suite.verificationService.verifyWithdrawalTransaction({
+      ...common,
+      transactionHash: `0xbad0${'a'.repeat(60)}`,
+    });
+    expect(wrongRecipient.isValid).toBe(false);
+    expect(wrongRecipient.failureCode).toBe('WRONG_RECIPIENT');
+
+    const wrongAmount = await suite.verificationService.verifyWithdrawalTransaction({
+      ...common,
+      transactionHash: `0xbada${'a'.repeat(60)}`,
+    });
+    expect(wrongAmount.isValid).toBe(false);
+    expect(wrongAmount.failureCode).toBe('WRONG_AMOUNT');
+
+    const reverted = await suite.verificationService.verifyWithdrawalTransaction({
+      ...common,
+      transactionHash: `0xfa11${'a'.repeat(60)}`,
+    });
+    expect(reverted.isValid).toBe(false);
+    expect(reverted.failureCode).toBe('TX_REVERTED');
+
+    const dup = await suite.verificationService.verifyWithdrawalTransaction({
+      ...common,
+      transactionHash: `0x1234${'b'.repeat(60)}`,
+      isAlreadyUsed: async () => true,
+    });
+    expect(dup.isValid).toBe(false);
+    expect(dup.failureCode).toBe('DUPLICATE_TRANSACTION');
   });
 });

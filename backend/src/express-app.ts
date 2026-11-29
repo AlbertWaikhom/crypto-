@@ -10137,6 +10137,80 @@ router.post(
 );
 
 router.get(
+  '/admin/withdrawals/summary',
+  requireAuth,
+  requireAdmin,
+  asyncHandler(async (_req, res) => {
+    const groups = await prisma.withdrawal.groupBy({
+      by: ['status'],
+      _count: { id: true },
+      _sum: { amount: true, netAmount: true },
+    });
+
+    const summary = {
+      pendingCount: 0,
+      approvedCount: 0,
+      processingCount: 0,
+      paidCount: 0,
+      rejectedCount: 0,
+      failedCount: 0,
+      totalCount: 0,
+      pendingAmountUsdt: '0.00000000',
+      approvedAmountUsdt: '0.00000000',
+      processingAmountUsdt: '0.00000000',
+      paidAmountUsdt: '0.00000000',
+      rejectedAmountUsdt: '0.00000000',
+      failedAmountUsdt: '0.00000000',
+      totalAmountUsdt: '0.00000000',
+      totalNetAmountUsdt: '0.00000000',
+    };
+
+    let totalGross = new Prisma.Decimal(0);
+    let totalNet = new Prisma.Decimal(0);
+
+    for (const g of groups) {
+      const count = g._count.id;
+      const netSum = g._sum.netAmount ?? new Prisma.Decimal(0);
+      const grossSum = g._sum.amount ?? new Prisma.Decimal(0);
+      summary.totalCount += count;
+      totalGross = totalGross.plus(grossSum);
+      totalNet = totalNet.plus(netSum);
+
+      switch (g.status) {
+        case WithdrawalStatus.PENDING_REVIEW:
+          summary.pendingCount = count;
+          summary.pendingAmountUsdt = netSum.toFixed(8);
+          break;
+        case WithdrawalStatus.APPROVED:
+          summary.approvedCount = count;
+          summary.approvedAmountUsdt = netSum.toFixed(8);
+          break;
+        case WithdrawalStatus.PROCESSING:
+          summary.processingCount = count;
+          summary.processingAmountUsdt = netSum.toFixed(8);
+          break;
+        case WithdrawalStatus.COMPLETED:
+          summary.paidCount = count;
+          summary.paidAmountUsdt = netSum.toFixed(8);
+          break;
+        case WithdrawalStatus.REJECTED:
+          summary.rejectedCount = count;
+          summary.rejectedAmountUsdt = netSum.toFixed(8);
+          break;
+        case WithdrawalStatus.FAILED:
+          summary.failedCount = count;
+          summary.failedAmountUsdt = netSum.toFixed(8);
+          break;
+      }
+    }
+
+    summary.totalAmountUsdt = totalGross.toFixed(8);
+    summary.totalNetAmountUsdt = totalNet.toFixed(8);
+    return sendSuccess(res, summary);
+  }),
+);
+
+router.get(
   '/admin/withdrawals',
   requireAuth,
   requireAdmin,
@@ -10144,7 +10218,7 @@ router.get(
     const pq = parsePaginationQuery(req.query as Record<string, unknown>, {
       defaultLimit: 10,
       defaultSortBy: 'createdAt',
-      allowedSortFields: ['createdAt', 'amount', 'status', 'reviewedAt'],
+      allowedSortFields: ['createdAt', 'amount', 'netAmount', 'status', 'reviewedAt'],
     });
     const where: Prisma.WithdrawalWhereInput = {};
     if (pq.status && Object.values(WithdrawalStatus).includes(pq.status as WithdrawalStatus)) {
@@ -10188,7 +10262,16 @@ router.get(
         orderBy: buildDeterministicOrderBy(pq.sortBy, pq.sortOrder),
         include: includeObj,
       });
-      return sendSuccess(res, items);
+      return sendSuccess(
+        res,
+        items.map((item) => ({
+          ...item,
+          walletVerified: Boolean(
+            item.user?.payoutWalletAddress &&
+            item.user.payoutWalletAddress.toLowerCase() === item.destinationAddress.toLowerCase(),
+          ),
+        })),
+      );
     }
 
     const total = await prisma.withdrawal.count({ where });
@@ -10198,13 +10281,20 @@ router.get(
     const skip =
       pq.isPdfExport && pq.exportScope === 'all' ? 0 : (pagination.page - 1) * pagination.limit;
 
-    const items = await prisma.withdrawal.findMany({
+    const rawItems = await prisma.withdrawal.findMany({
       where,
       orderBy: buildDeterministicOrderBy(pq.sortBy, pq.sortOrder),
       skip,
       take,
       include: includeObj,
     });
+    const items = rawItems.map((item) => ({
+      ...item,
+      walletVerified: Boolean(
+        item.user?.payoutWalletAddress &&
+        item.user.payoutWalletAddress.toLowerCase() === item.destinationAddress.toLowerCase(),
+      ),
+    }));
 
     if (pq.isPdfExport) {
       const filters: string[] = [];
@@ -10262,28 +10352,65 @@ router.post(
     if (!w) {
       return sendError(res, 'WITHDRAWAL_NOT_FOUND', 'Withdrawal not found.', 404);
     }
-    if (
-      !canTransitionWithdrawalStatus(
-        w.status as unknown as DomainWithdrawalStatus,
-        DomainWithdrawalStatus.APPROVED,
-      )
-    ) {
+    if (!/^0x[a-fA-F0-9]{40}$/.test(w.destinationAddress)) {
+      return sendError(
+        res,
+        'INVALID_DESTINATION_WALLET',
+        'Withdrawal destination wallet address is invalid.',
+        400,
+      );
+    }
+
+    const updated = await prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM withdrawals WHERE id = ${w.id} FOR UPDATE`;
+      const fresh = await tx.withdrawal.findUniqueOrThrow({ where: { id: w.id } });
+      if (
+        !canTransitionWithdrawalStatus(
+          fresh.status as unknown as DomainWithdrawalStatus,
+          DomainWithdrawalStatus.APPROVED,
+        )
+      ) {
+        return { conflict: true as const, status: fresh.status };
+      }
+
+      const wallet = await lockUserWallet(tx, fresh.userId, 'USDT');
+      if (wallet.lockedBalance.lt(fresh.amount)) {
+        return {
+          insufficientLock: true as const,
+          lockedBalance: wallet.lockedBalance,
+          amount: fresh.amount,
+        };
+      }
+
+      const row = await tx.withdrawal.update({
+        where: { id: fresh.id },
+        data: {
+          status: WithdrawalStatus.APPROVED,
+          adminId: req.userId!,
+          reviewedAt: new Date(),
+        },
+      });
+      return { conflict: false as const, insufficientLock: false as const, row };
+    });
+
+    if ('conflict' in updated && updated.conflict) {
       return sendError(
         res,
         'INVALID_WITHDRAWAL_TRANSITION',
-        `Cannot approve withdrawal from status ${w.status}.`,
+        `Cannot approve withdrawal from status ${updated.status}.`,
+        409,
+      );
+    }
+    if ('insufficientLock' in updated && updated.insufficientLock) {
+      return sendError(
+        res,
+        'INSUFFICIENT_LOCKED_BALANCE',
+        `Locked balance (${updated.lockedBalance.toFixed(2)} USDT) is below withdrawal amount (${updated.amount.toFixed(2)} USDT).`,
         409,
       );
     }
 
-    const updated = await prisma.withdrawal.update({
-      where: { id: w.id },
-      data: {
-        status: WithdrawalStatus.APPROVED,
-        adminId: req.userId!,
-        reviewedAt: new Date(),
-      },
-    });
+    const updatedRow = updated.row;
 
     const meta = getRequestMeta(req);
     await recordAudit({
@@ -10305,7 +10432,7 @@ router.post(
     });
 
     invalidateUserPortfolioCache(w.userId);
-    return sendSuccess(res, updated);
+    return sendSuccess(res, updatedRow);
   }),
 );
 
@@ -10497,7 +10624,11 @@ router.post(
     if (!w) {
       return sendError(res, 'WITHDRAWAL_NOT_FOUND', 'Withdrawal not found.', 404);
     }
-    if (w.status === WithdrawalStatus.REJECTED || w.status === WithdrawalStatus.COMPLETED) {
+    if (
+      w.status === WithdrawalStatus.REJECTED ||
+      w.status === WithdrawalStatus.COMPLETED ||
+      w.status === WithdrawalStatus.FAILED
+    ) {
       return sendError(
         res,
         'WITHDRAWAL_ALREADY_FINALIZED',
@@ -10605,10 +10736,111 @@ router.post(
       );
     }
 
+    const dupTx = await prisma.blockchainTransaction.findUnique({
+      where: { transactionHash: normalizedHash },
+    });
+    if (dupTx) {
+      return sendError(
+        res,
+        'DUPLICATE_TRANSACTION_HASH',
+        'This blockchain transaction hash has already been recorded.',
+        409,
+      );
+    }
+
+    const dupWithdrawal = await prisma.withdrawal.findFirst({
+      where: { transactionHash: normalizedHash, id: { not: w.id } },
+      select: { id: true, withdrawalUid: true },
+    });
+    if (dupWithdrawal) {
+      return sendError(
+        res,
+        'DUPLICATE_TRANSACTION_HASH',
+        `This transaction hash is already linked to ${dupWithdrawal.withdrawalUid}.`,
+        409,
+      );
+    }
+
     const runtime = await getRuntimeSettings();
+    const suite = createBlockchainSuite({
+      mode: runtime.blockchainMode,
+      chainId: runtime.chainId,
+      usdtContractAddress: runtime.usdtContractAddress,
+      receivingWalletAddress: runtime.receivingWalletAddress,
+      requiredConfirmations: runtime.requiredConfirmations,
+    });
+
+    const verification = await suite.verificationService.verifyWithdrawalTransaction({
+      transactionHash: normalizedHash,
+      expectedReceivingAddress: w.destinationAddress,
+      expectedSenderAddress: runtime.receivingWalletAddress,
+      expectedTokenContract: runtime.usdtContractAddress,
+      expectedNetwork: BlockchainNetwork.BNB_SMART_CHAIN,
+      expectedAmount: w.netAmount.toFixed(8),
+      requiredConfirmations: runtime.requiredConfirmations,
+      isAlreadyUsed: async (hash: string) => {
+        const [existingSub, existingW, existingChain] = await Promise.all([
+          prisma.paymentSubmission.findUnique({
+            where: { transactionHash: hash },
+            select: { depositId: true },
+          }),
+          prisma.withdrawal.findFirst({
+            where: { transactionHash: hash, id: { not: w.id } },
+            select: { id: true },
+          }),
+          prisma.blockchainTransaction.findUnique({
+            where: { transactionHash: hash },
+            select: { depositId: true, withdrawalId: true },
+          }),
+        ]);
+        if (existingSub || existingW) return true;
+        if (
+          existingChain &&
+          (existingChain.depositId !== null ||
+            (existingChain.withdrawalId !== null && existingChain.withdrawalId !== w.id))
+        ) {
+          return true;
+        }
+        return false;
+      },
+    });
+
+    if (!verification.isValid) {
+      if (verification.failureCode === 'DUPLICATE_TRANSACTION') {
+        return sendError(
+          res,
+          'DUPLICATE_TRANSACTION_HASH',
+          verification.failureReason || 'This blockchain transaction hash has already been used.',
+          409,
+        );
+      }
+      return sendError(
+        res,
+        'BLOCKCHAIN_VERIFICATION_FAILED',
+        verification.failureReason || 'Outbound BSC USDT transaction failed on-chain verification.',
+        422,
+        {
+          failureCode: verification.failureCode,
+          confirmations: verification.confirmationCount,
+        },
+      );
+    }
+
     const meta = getRequestMeta(req);
 
     const result = await prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM withdrawals WHERE id = ${w.id} FOR UPDATE`;
+      const fresh = await tx.withdrawal.findUniqueOrThrow({ where: { id: w.id } });
+      if (fresh.status === WithdrawalStatus.COMPLETED) {
+        return { alreadyCompleted: true as const };
+      }
+      if (
+        fresh.status !== WithdrawalStatus.APPROVED &&
+        fresh.status !== WithdrawalStatus.PROCESSING
+      ) {
+        return { invalidTransition: fresh.status };
+      }
+
       const wallet = await lockUserWallet(tx, w.userId, 'USDT');
       const totalBefore = wallet.availableBalance
         .plus(wallet.lockedBalance)
@@ -10670,15 +10902,19 @@ router.post(
           transactionHash: normalizedHash,
           withdrawalId: w.id,
           direction: 'OUTBOUND',
-          verificationMode: runtime.blockchainMode,
+          verificationMode: verification.mode || runtime.blockchainMode,
           network: 'BNB_SMART_CHAIN',
           chainId: runtime.chainId,
-          fromAddress: runtime.receivingWalletAddress,
-          toAddress: w.destinationAddress,
-          tokenContract: runtime.usdtContractAddress,
-          tokenAmount: w.netAmount,
-          txSucceeded: true,
+          fromAddress: verification.fromAddress || runtime.receivingWalletAddress,
+          toAddress: verification.toAddress || w.destinationAddress,
+          tokenContract: verification.tokenContract || runtime.usdtContractAddress,
+          tokenAmount: new Prisma.Decimal(verification.tokenAmount || w.netAmount),
+          blockNumber: verification.blockNumber ? BigInt(verification.blockNumber) : null,
+          blockTimestamp: verification.blockTimestamp || new Date(),
+          confirmationCount: verification.confirmationCount || 0,
+          txSucceeded: verification.txSucceeded,
           isValid: true,
+          verifiedAt: new Date(),
         },
       });
 
@@ -10712,6 +10948,23 @@ router.post(
 
       return { withdrawal: updated, ledgerEntry };
     });
+
+    if ('alreadyCompleted' in result) {
+      return sendError(
+        res,
+        'WITHDRAWAL_ALREADY_COMPLETED',
+        'This withdrawal has already been completed.',
+        409,
+      );
+    }
+    if ('invalidTransition' in result) {
+      return sendError(
+        res,
+        'WITHDRAWAL_MUST_BE_APPROVED_FIRST',
+        `Withdrawal must be APPROVED first (current: ${result.invalidTransition}).`,
+        409,
+      );
+    }
 
     invalidateUserPortfolioCache(w.userId);
     return sendSuccess(res, result);

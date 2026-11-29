@@ -7,6 +7,11 @@
   padding: 0.45rem;
   gap: 0.45rem;
   background-color: var(--nv-bg);
+  transition: grid-template-columns 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.shellCollapsed {
+  grid-template-columns: 72px minmax(0, 1fr);
 }
 
 .scrim {
@@ -32,8 +37,42 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 0.35rem;
   padding: 0.1rem 0.25rem 0.45rem;
   border-bottom: 1px solid var(--nv-border);
+}
+
+.brandHeaderCollapsed {
+  flex-direction: column;
+  justify-content: center;
+  padding: 0.15rem 0 0.45rem;
+  gap: 0.4rem;
+}
+
+.collapseBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  flex-shrink: 0;
+  border-radius: 0.5rem;
+  border: 1px solid var(--nv-border);
+  background-color: var(--nv-surface);
+  color: var(--nv-text-muted);
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.collapseBtn:hover {
+  border-color: var(--nv-border-gold);
+  background-color: var(--nv-surface-hover);
+  color: var(--nv-gold);
+}
+
+.sidebarCollapsed {
+  padding: 0.55rem 0.38rem;
+  align-items: stretch;
 }
 
 .brandRow {
@@ -114,6 +153,13 @@
   opacity: 0.7;
 }
 
+.navDivider {
+  height: 1px;
+  margin: 0.2rem 0.45rem;
+  background-color: var(--nv-border);
+  opacity: 0.65;
+}
+
 .navList {
   display: flex;
   flex-direction: column;
@@ -133,6 +179,12 @@
   color: var(--nv-text-muted);
   transition: all 0.15s ease;
   border: 1px solid transparent;
+}
+
+.navLinkCollapsed {
+  justify-content: center;
+  padding: 0.42rem 0;
+  gap: 0;
 }
 
 .navItem:hover,
@@ -177,6 +229,15 @@
   border: 1px solid var(--nv-border);
 }
 
+.operatorCardCollapsed {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 0.42rem 0.25rem;
+  gap: 0.2rem;
+}
+
 .roleTag {
   border-radius: 9999px;
   border: 1px solid rgba(245, 184, 46, 0.35);
@@ -194,6 +255,11 @@
   padding: 0.25rem 0.55rem !important;
   font-size: 0.72rem !important;
   color: #fb7185 !important;
+}
+
+.logoutBtnCollapsed {
+  justify-content: center !important;
+  padding: 0.32rem !important;
 }
 
 /* Visually Separated Right Workspace Panel */
@@ -288,7 +354,8 @@
 }
 
 @media (max-width: 1024px) {
-  .shell {
+  .shell,
+  .shellCollapsed {
     grid-template-columns: minmax(0, 1fr);
     padding: 0;
     gap: 0;
@@ -296,6 +363,15 @@
     height: 100dvh;
     max-height: 100dvh;
     overflow: hidden;
+  }
+
+  .collapseBtn {
+    display: none;
+  }
+
+  .sidebarCollapsed {
+    padding: calc(0.75rem + env(safe-area-inset-top, 0px)) 0.65rem
+      calc(0.9rem + env(safe-area-inset-bottom, 0px));
   }
 
   .workspacePanel {

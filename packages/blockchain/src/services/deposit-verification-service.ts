@@ -2,11 +2,7 @@ import { BlockchainNetwork } from '@navrix/types';
 import { BlockchainClient } from '../clients/blockchain-client';
 import { ConfirmationService } from './confirmation-service';
 import { TransactionService } from './transaction-service';
-import {
-  DepositVerificationResult,
-  VerificationFailureCode,
-  VerifyDepositInput,
-} from '../types';
+import { DepositVerificationResult, VerificationFailureCode, VerifyDepositInput } from '../types';
 import {
   addressesEqual,
   formatUnitsToDecimal,
@@ -31,8 +27,7 @@ export class DepositVerificationService {
   ): Promise<DepositVerificationResult> {
     const cfg = this.client.getConfig();
     const decimals = input.expectedDecimals ?? cfg.usdtDecimals;
-    const requiredConfirmations =
-      input.requiredConfirmations ?? cfg.requiredConfirmations;
+    const requiredConfirmations = input.requiredConfirmations ?? cfg.requiredConfirmations;
     const rawHash = (input.transactionHash || '').trim();
 
     const fail = (
@@ -89,6 +84,7 @@ export class DepositVerificationService {
     try {
       chainTx = await this.transactionService.fetchTransaction(normalizedHash, {
         expectedTo: input.expectedReceivingAddress,
+        expectedFrom: input.expectedSenderAddress,
         expectedTokenContract: input.expectedTokenContract,
         expectedAmount: input.expectedAmount,
         decimals,
@@ -102,10 +98,7 @@ export class DepositVerificationService {
 
     // Step 1: Transaction exists
     if (!chainTx.exists) {
-      return fail(
-        'TX_NOT_FOUND',
-        'Transaction hash was not found on BNB Smart Chain.',
-      );
+      return fail('TX_NOT_FOUND', 'Transaction hash was not found on BNB Smart Chain.');
     }
 
     const confirmationCount = this.confirmationService.calculateConfirmations(
@@ -130,16 +123,12 @@ export class DepositVerificationService {
 
     // Step 2: Transaction succeeded
     if (!chainTx.succeeded) {
-      return fail(
-        'TX_REVERTED',
-        'Blockchain transaction failed or reverted on-chain.',
-        {
-          txSucceeded: false,
-          blockNumber: chainTx.blockNumber,
-          blockTimestamp: chainTx.blockTimestamp,
-          confirmationCount,
-        },
-      );
+      return fail('TX_REVERTED', 'Blockchain transaction failed or reverted on-chain.', {
+        txSucceeded: false,
+        blockNumber: chainTx.blockNumber,
+        blockTimestamp: chainTx.blockTimestamp,
+        confirmationCount,
+      });
     }
 
     // Step 4: Contains ERC-20 Transfer event
@@ -200,12 +189,31 @@ export class DepositVerificationService {
       );
     }
 
-    // Sum matching transfers in case of batched Transfer logs to receiving address
-    const totalTransferredRaw = recipientMatches.reduce(
-      (acc, l) => acc + l.valueRaw,
-      0n,
-    );
-    const primaryLog = recipientMatches[0]!;
+    // Step 6b: Authorized treasury sender check when expectedSenderAddress is supplied (outbound payouts)
+    const senderMatches = input.expectedSenderAddress
+      ? recipientMatches.filter((l) => addressesEqual(l.from, input.expectedSenderAddress!))
+      : recipientMatches;
+    if (input.expectedSenderAddress && senderMatches.length === 0) {
+      const firstRecipLog = recipientMatches[0]!;
+      return fail(
+        'WRONG_SENDER',
+        `Transfer sender (${firstRecipLog.from}) is not the authorized treasury wallet (${input.expectedSenderAddress}).`,
+        {
+          txSucceeded: true,
+          blockNumber: chainTx.blockNumber,
+          blockTimestamp: chainTx.blockTimestamp,
+          fromAddress: firstRecipLog.from,
+          toAddress: firstRecipLog.to,
+          tokenContract: firstRecipLog.tokenContract,
+          tokenAmount: formatUnitsToDecimal(firstRecipLog.valueRaw, decimals),
+          confirmationCount,
+        },
+      );
+    }
+
+    // Sum matching transfers in case of batched Transfer logs
+    const totalTransferredRaw = senderMatches.reduce((acc, l) => acc + l.valueRaw, 0n);
+    const primaryLog = senderMatches[0]!;
     const actualAmountFormatted = formatUnitsToDecimal(totalTransferredRaw, decimals);
     const expectedAmountRaw = parseTokenAmountToUnits(input.expectedAmount, decimals);
 
@@ -229,10 +237,7 @@ export class DepositVerificationService {
 
     // Step 8: Sufficient confirmations
     if (
-      !this.confirmationService.hasSufficientConfirmations(
-        confirmationCount,
-        requiredConfirmations,
-      )
+      !this.confirmationService.hasSufficientConfirmations(confirmationCount, requiredConfirmations)
     ) {
       return fail(
         'INSUFFICIENT_CONFIRMATIONS',
@@ -267,5 +272,13 @@ export class DepositVerificationService {
       requiredConfirmations,
     };
   }
-}
 
+  /**
+   * Authoritative outbound treasury payout verification sharing the full on-chain BEP-20 pipeline.
+   */
+  public async verifyWithdrawalTransaction(
+    input: VerifyDepositInput,
+  ): Promise<DepositVerificationResult> {
+    return this.verifyDepositTransaction(input);
+  }
+}

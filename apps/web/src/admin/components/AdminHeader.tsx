@@ -27,7 +27,7 @@ function resolveAdminTitle(pathname: string): { title: string; subtitle: string 
     return { title: 'Deposits Verification Queue', subtitle: 'On-Chain BEP-20 Receipt Inspection' };
   }
   if (clean.startsWith('/withdrawals')) {
-    return { title: 'Withdrawals Settlement Queue', subtitle: 'Outbound Payout Processing' };
+    return { title: 'Withdrawals', subtitle: 'Manage Withdrawals' };
   }
   if (clean.startsWith('/vaults')) {
     return {

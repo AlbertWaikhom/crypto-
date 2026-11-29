@@ -28,6 +28,7 @@ export class TransactionService {
     txHash: string,
     hintExpected?: {
       expectedTo: string;
+      expectedFrom?: string;
       expectedTokenContract: string;
       expectedAmount: string;
       decimals: number;
@@ -110,6 +111,7 @@ export class TransactionService {
     normalizedHash: string,
     hint?: {
       expectedTo: string;
+      expectedFrom?: string;
       expectedTokenContract: string;
       expectedAmount: string;
       decimals: number;
@@ -119,13 +121,12 @@ export class TransactionService {
     const baseBlock = 45_200_000n;
     const currentBlock = baseBlock + 19n; // 20 confirmations by default
     const decimals = hint?.decimals ?? cfg.usdtDecimals;
-    const defaultAmountRaw = parseTokenAmountToUnits(
-      hint?.expectedAmount || '100',
-      decimals,
-    );
+    const defaultAmountRaw = parseTokenAmountToUnits(hint?.expectedAmount || '100', decimals);
     const defaultContract = hint?.expectedTokenContract || cfg.usdtContractAddress;
     const defaultRecipient = hint?.expectedTo || cfg.receivingWalletAddress;
-    const mockSender = '0x742d35Cc6634C0532925a3b844Bc454e4438f44e';
+    const mockSender = normalizedHash.startsWith('0xbadf')
+      ? '0x2222222222222222222222222222222222222222'
+      : hint?.expectedFrom || '0x742d35Cc6634C0532925a3b844Bc454e4438f44e';
 
     if (normalizedHash.startsWith('0xdead')) {
       return {

@@ -529,6 +529,29 @@ describe('NAVRIX Live MySQL End-to-End API & Financial Transaction Suite', () =>
       .set('Authorization', `Bearer ${adminToken}`)
       .expect(201);
 
+    // Summary endpoint reflects real-time Approved & Rejected counts before completion
+    const summaryBefore = await request(app.getHttpServer())
+      .get('/api/v1/admin/withdrawals/summary')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(200);
+    expect(summaryBefore.body.data.approvedCount).toBeGreaterThanOrEqual(1);
+    expect(summaryBefore.body.data.rejectedCount).toBeGreaterThanOrEqual(1);
+
+    // Rejects invalid outbound hashes (wrong sender / wrong amount) before settling funds
+    const wrongSenderComplete = await request(app.getHttpServer())
+      .post(`/api/v1/admin/withdrawals/${completedWithdrawalUid}/complete`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ transactionHash: `0xbadf${'1'.repeat(60)}` })
+      .expect(422);
+    expect(wrongSenderComplete.body.error.code).toBe('BLOCKCHAIN_VERIFICATION_FAILED');
+
+    const wrongAmountComplete = await request(app.getHttpServer())
+      .post(`/api/v1/admin/withdrawals/${completedWithdrawalUid}/complete`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ transactionHash: `0xbada${'2'.repeat(60)}` })
+      .expect(422);
+    expect(wrongAmountComplete.body.error.code).toBe('BLOCKCHAIN_VERIFICATION_FAILED');
+
     const completeRes = await request(app.getHttpServer())
       .post(`/api/v1/admin/withdrawals/${completedWithdrawalUid}/complete`)
       .set('Authorization', `Bearer ${adminToken}`)
@@ -540,6 +563,19 @@ describe('NAVRIX Live MySQL End-to-End API & Financial Transaction Suite', () =>
     expect(completeRes.body.data.ledgerEntry.direction).toBe('DEBIT');
     expect(Number(completeRes.body.data.ledgerEntry.balanceBefore)).toBe(302.5);
     expect(Number(completeRes.body.data.ledgerEntry.balanceAfter)).toBe(272.5);
+
+    const summaryAfter = await request(app.getHttpServer())
+      .get('/api/v1/admin/withdrawals/summary')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(200);
+    expect(summaryAfter.body.data.paidCount).toBeGreaterThanOrEqual(1);
+
+    // Finalized COMPLETED withdrawals cannot be rejected
+    await request(app.getHttpServer())
+      .post(`/api/v1/admin/withdrawals/${completedWithdrawalUid}/reject`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ reason: 'Attempt to reject after completion' })
+      .expect(409);
 
     // Final Alice wallet check: available = 22.50, locked = 0.00, invested = 250.00, total = 272.50
     const finalWallet = await request(app.getHttpServer())

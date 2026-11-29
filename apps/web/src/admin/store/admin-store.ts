@@ -9,19 +9,25 @@ const ADMIN_API_URL = '/api/v1';
 interface AdminUiState {
   theme: ThemeMode;
   mobileOpen: boolean;
+  sidebarCollapsed: boolean;
   accessToken: string | null;
   user: PublicUserDto | null;
   hydrated: boolean;
   toggleTheme: () => void;
   setMobileOpen: (open: boolean) => void;
+  setSidebarCollapsed: (collapsed: boolean) => void;
+  toggleSidebarCollapsed: () => void;
   setAdminSession: (token: string | null, user: PublicUserDto | null) => void;
   clearAdminSession: () => void;
   hydrate: () => void;
 }
 
+const ADMIN_SIDEBAR_COLLAPSED_KEY = 'navrix_admin_sidebar_collapsed';
+
 export const useAdminStore = create<AdminUiState>((set, get) => ({
   theme: 'dark',
   mobileOpen: false,
+  sidebarCollapsed: false,
   accessToken: null,
   user: null,
   hydrated: false,
@@ -38,6 +44,21 @@ export const useAdminStore = create<AdminUiState>((set, get) => ({
   },
 
   setMobileOpen: (open) => set({ mobileOpen: open }),
+
+  setSidebarCollapsed: (collapsed) => {
+    if (typeof window !== 'undefined') {
+      localStorage.setItem(ADMIN_SIDEBAR_COLLAPSED_KEY, String(collapsed));
+    }
+    set({ sidebarCollapsed: collapsed });
+  },
+
+  toggleSidebarCollapsed: () => {
+    const next = !get().sidebarCollapsed;
+    if (typeof window !== 'undefined') {
+      localStorage.setItem(ADMIN_SIDEBAR_COLLAPSED_KEY, String(next));
+    }
+    set({ sidebarCollapsed: next });
+  },
 
   setAdminSession: (token, user) => {
     if (user && !isAdminRole(user.role)) {
@@ -80,7 +101,8 @@ export const useAdminStore = create<AdminUiState>((set, get) => ({
     document.documentElement.setAttribute('data-theme', 'dark');
     localStorage.removeItem('navrix_theme');
     localStorage.removeItem('navrix_admin_theme');
-    set({ theme: 'dark' });
+    const savedCollapsed = localStorage.getItem(ADMIN_SIDEBAR_COLLAPSED_KEY) === 'true';
+    set({ theme: 'dark', sidebarCollapsed: savedCollapsed });
 
     const uiState = useUiStore.getState();
     if (uiState.accessToken && uiState.user && isAdminRole(uiState.user.role)) {
