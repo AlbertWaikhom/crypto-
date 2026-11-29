@@ -1,7 +1,7 @@
 'use client';
 
 import * as React from 'react';
-import { ArrowRight, ShieldAlert, ShieldCheck } from 'lucide-react';
+import { ArrowRight, CreditCard, ShieldAlert, ShieldCheck } from 'lucide-react';
 import {
   Button,
   cn,
@@ -94,12 +94,13 @@ export function WithdrawalsTable({
         <Button
           size="sm"
           variant="outline"
-          className="whitespace-nowrap px-2.5 text-xs"
+          className="whitespace-nowrap !px-2 text-[11px]"
           onClick={(e) => {
             e.stopPropagation();
             onSelectRow(row, true);
           }}
         >
+          <CreditCard className="mr-1 h-3 w-3 shrink-0" />
           Process Payment
         </Button>
       );
@@ -200,7 +201,7 @@ export function WithdrawalsTable({
                   <th className={styles.tableHeadCell}>Wallet Address</th>
                   <th className={styles.tableHeadCell}>Requested Date</th>
                   <th className={styles.tableHeadCell}>Status</th>
-                  <th className={cn(styles.tableHeadCell, 'text-right')}>Action</th>
+                  <th className={cn(styles.tableHeadCell, 'pr-2 text-right')}>Action</th>
                 </tr>
               </thead>
               <tbody>
@@ -221,7 +222,7 @@ export function WithdrawalsTable({
                       </td>
 
                       <td className={styles.tableCell}>
-                        <div className="max-w-[130px] truncate font-semibold text-[var(--nv-text)]">
+                        <div className="max-w-[112px] truncate font-semibold text-[var(--nv-text)]">
                           {row.user.name}
                         </div>
                         <div className="text-[11px] opacity-60">{row.user.publicUid}</div>
@@ -253,7 +254,7 @@ export function WithdrawalsTable({
                           <CopyButton
                             value={row.destinationAddress}
                             label=""
-                            className="border-white/10 px-1.5 py-0.5 text-[10px]"
+                            className="!h-6 !min-h-0 !w-6 shrink-0 justify-center !border-white/15 !bg-white/[0.04] !p-0 text-white/80 hover:!border-amber-400/45 hover:text-amber-300"
                           />
                         </div>
                         <div className="mt-0.5">{renderWalletBadge(row)}</div>
