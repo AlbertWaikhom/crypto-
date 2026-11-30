@@ -120,7 +120,7 @@ export default function DepositPage() {
     totalPages: 1,
   };
 
-  const paymentMethods = React.useMemo(() => {
+  const allPaymentMethods = React.useMemo(() => {
     if (config?.paymentMethods && config.paymentMethods.length > 0) {
       return config.paymentMethods;
     }
@@ -140,22 +140,69 @@ export default function DepositPage() {
     ];
   }, [config]);
 
-  React.useEffect(() => {
-    if (!selectedMethodId && paymentMethods.length > 0) {
-      const def = paymentMethods.find((m) => m.isDefault) || paymentMethods[0];
-      setSelectedMethodId(def.id);
-    }
-  }, [paymentMethods, selectedMethodId]);
+  const selectedPlanObj = React.useMemo(() => {
+    if (!planCode || planCode === 'WALLET_ONLY') return null;
+    return (config?.plans ?? []).find((p) => p.code === planCode) || null;
+  }, [config, planCode]);
+
+  const normalizeDepositNetToken = (net) => {
+    const t = String(net || '')
+      .trim()
+      .toUpperCase()
+      .replace(/[\s_-]+/g, '');
+    if (t === 'BNBSMARTCHAIN' || t === 'BSC' || t === 'BEP20') return 'BEP20';
+    if (t === 'TRC20' || t === 'TRON') return 'TRC20';
+    if (t === 'ERC20' || t === 'ETHEREUM' || t === 'ETH') return 'ERC20';
+    return t;
+  };
+
+  const paymentMethods = React.useMemo(() => {
+    if (!selectedPlanObj) return allPaymentMethods;
+    const planAsset = String(selectedPlanObj.supportedAssets || 'USDT')
+      .trim()
+      .toUpperCase();
+    const allowedNets = String(selectedPlanObj.supportedNetworks || '')
+      .split(',')
+      .map((n) => normalizeDepositNetToken(n))
+      .filter(Boolean);
+    const filtered = allPaymentMethods.filter((m) => {
+      const mAsset = String(m.symbol || '')
+        .trim()
+        .toUpperCase();
+      if (planAsset && mAsset && mAsset !== planAsset) return false;
+      if (allowedNets.length === 0) return true;
+      return allowedNets.includes(normalizeDepositNetToken(m.network));
+    });
+    return filtered.length > 0 ? filtered : allPaymentMethods;
+  }, [allPaymentMethods, selectedPlanObj]);
 
   React.useEffect(() => {
     if (typeof window !== 'undefined') {
       const params = new URLSearchParams(window.location.search);
       const urlPlan = params.get('plan');
       const urlMethod = params.get('method');
+      const urlNetwork = params.get('network');
       if (urlPlan) setPlanCode(urlPlan);
-      if (urlMethod) setSelectedMethodId(urlMethod);
+      if (urlMethod) {
+        setSelectedMethodId(urlMethod);
+      } else if (urlNetwork && allPaymentMethods.length > 0) {
+        const targetNorm = normalizeDepositNetToken(urlNetwork);
+        const match = allPaymentMethods.find(
+          (m) => normalizeDepositNetToken(m.network) === targetNorm,
+        );
+        if (match) setSelectedMethodId(match.id);
+      }
     }
-  }, []);
+  }, [allPaymentMethods]);
+
+  React.useEffect(() => {
+    if (paymentMethods.length === 0) return;
+    const currentValid = paymentMethods.some((m) => m.id === selectedMethodId);
+    if (!selectedMethodId || !currentValid) {
+      const def = paymentMethods.find((m) => m.isDefault) || paymentMethods[0];
+      setSelectedMethodId(def.id);
+    }
+  }, [paymentMethods, selectedMethodId]);
 
   const selectedMethod = paymentMethods.find((m) => m.id === selectedMethodId) || paymentMethods[0];
   const receivingAddress =
@@ -333,8 +380,14 @@ export default function DepositPage() {
 
           <form onSubmit={handleSubmitDeposit} className="mt-5 space-y-4">
             <div className="relative" ref={dropdownRef}>
-              <label className="mb-1.5 block text-xs font-semibold opacity-80">
-                1. Deposit Network &amp; Wallet
+              <label className="mb-1.5 flex items-center justify-between gap-2 text-xs font-semibold opacity-80">
+                <span>1. Deposit Network &amp; Wallet</span>
+                {selectedPlanObj ? (
+                  <span className="text-[11px] font-medium text-amber-300">
+                    Supported for {selectedPlanObj.name}:{' '}
+                    {selectedPlanObj.supportedNetworks || 'BEP20'}
+                  </span>
+                ) : null}
               </label>
               <div className={styles.dropdownContainer}>
                 <button

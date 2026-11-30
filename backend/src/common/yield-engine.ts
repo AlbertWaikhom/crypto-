@@ -21,8 +21,14 @@ export interface GeneratedScheduleItem {
   entryType: 'SCHEDULED_ALLOCATION' | 'NEGATIVE_ADJUSTMENT' | 'FINAL_RECONCILIATION';
 }
 
+export const DEFAULT_YIELD_TIMEZONE = 'Asia/Kolkata';
+export const DAILY_YIELD_HOUR_LOCAL = 12;
+export const DAILY_YIELD_MINUTE_LOCAL = 0;
+
 export function getConfiguredBusinessTimezone(): string {
-  return (process.env.YIELD_BUSINESS_TIMEZONE || 'UTC').trim() || 'UTC';
+  return (
+    (process.env.YIELD_BUSINESS_TIMEZONE || DEFAULT_YIELD_TIMEZONE).trim() || DEFAULT_YIELD_TIMEZONE
+  );
 }
 
 export function normalizeYieldScheduleMode(raw?: unknown): YieldScheduleMode {
@@ -31,6 +37,95 @@ export function normalizeYieldScheduleMode(raw?: unknown): YieldScheduleMode {
     .toUpperCase() === 'EVERY_DAY'
     ? 'EVERY_DAY'
     : 'WEEKDAYS_ONLY';
+}
+
+const dateKeyFormatterCache = new Map<string, Intl.DateTimeFormat>();
+const dateTimePartsFormatterCache = new Map<string, Intl.DateTimeFormat>();
+
+export function getCalendarDateKeyInTimezone(
+  date: Date,
+  timeZone = getConfiguredBusinessTimezone(),
+): string {
+  let fmt = dateKeyFormatterCache.get(timeZone);
+  if (!fmt) {
+    fmt = new Intl.DateTimeFormat('en-CA', {
+      timeZone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    });
+    dateKeyFormatterCache.set(timeZone, fmt);
+  }
+  return fmt.format(date); // YYYY-MM-DD
+}
+
+export function getCalendarPartsInTimezone(
+  date: Date,
+  timeZone = getConfiguredBusinessTimezone(),
+): { year: number; month: number; day: number; key: string } {
+  const key = getCalendarDateKeyInTimezone(date, timeZone);
+  const [y, m, d] = key.split('-').map(Number);
+  return { year: y, month: m, day: d, key };
+}
+
+export function addCalendarDaysToDateParts(
+  year: number,
+  month: number,
+  day: number,
+  offsetDays: number,
+): { year: number; month: number; day: number; key: string } {
+  const shifted = new Date(Date.UTC(year, month - 1, day + offsetDays, 0, 0, 0, 0));
+  const y = shifted.getUTCFullYear();
+  const m = shifted.getUTCMonth() + 1;
+  const d = shifted.getUTCDate();
+  const key = `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+  return { year: y, month: m, day: d, key };
+}
+
+export function buildLocalTimeInTimezone(
+  year: number,
+  month: number,
+  day: number,
+  hour = DAILY_YIELD_HOUR_LOCAL,
+  minute = DAILY_YIELD_MINUTE_LOCAL,
+  second = 0,
+  timeZone = getConfiguredBusinessTimezone(),
+): Date {
+  let fmt = dateTimePartsFormatterCache.get(timeZone);
+  if (!fmt) {
+    fmt = new Intl.DateTimeFormat('en-US', {
+      timeZone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: false,
+    });
+    dateTimePartsFormatterCache.set(timeZone, fmt);
+  }
+
+  const utcGuessMs = Date.UTC(year, month - 1, day, hour, minute, second, 0);
+  const parts = fmt.formatToParts(new Date(utcGuessMs));
+  const map: Record<string, number> = {};
+  for (const p of parts) {
+    if (p.type !== 'literal') {
+      map[p.type] = Number(p.value);
+    }
+  }
+  const h = map.hour === 24 ? 0 : map.hour;
+  const tzAsUtcMs = Date.UTC(map.year, map.month - 1, map.day, h, map.minute, map.second, 0);
+  const offsetMs = tzAsUtcMs - utcGuessMs;
+  return new Date(utcGuessMs - offsetMs);
+}
+
+export function getStartOfDayInTimezone(
+  date: Date,
+  timeZone = getConfiguredBusinessTimezone(),
+): Date {
+  const parts = getCalendarPartsInTimezone(date, timeZone);
+  return buildLocalTimeInTimezone(parts.year, parts.month, parts.day, 0, 0, 0, timeZone);
 }
 
 const weekdayFormatterCache = new Map<string, Intl.DateTimeFormat>();
@@ -60,10 +155,6 @@ export function isEligibleYieldDay(
   return !isWeekendDateInTimezone(date, timeZone);
 }
 
-/**
- * Dynamically enumerates eligible yield distribution dates across [startDate + 1d .. startDate + durationDays]
- * keeping the calendar maturity duration unchanged while skipping Saturdays & Sundays when WEEKDAYS_ONLY.
- */
 export function countWeekdayAndWeekendDays(
   startDate: Date,
   durationDays: number,
@@ -77,11 +168,26 @@ export function countWeekdayAndWeekendDays(
   lastEligibleDate: Date | null;
 } {
   const duration = Math.max(1, Math.round(durationDays));
+  const startParts = getCalendarPartsInTimezone(startDate, timeZone);
   const eligibleDates: Date[] = [];
   let excludedWeekendDaysCount = 0;
 
   for (let offset = 1; offset <= duration; offset++) {
-    const candidate = new Date(startDate.getTime() + offset * 86_400_000);
+    const nextCal = addCalendarDaysToDateParts(
+      startParts.year,
+      startParts.month,
+      startParts.day,
+      offset,
+    );
+    const candidate = buildLocalTimeInTimezone(
+      nextCal.year,
+      nextCal.month,
+      nextCal.day,
+      DAILY_YIELD_HOUR_LOCAL,
+      DAILY_YIELD_MINUTE_LOCAL,
+      0,
+      timeZone,
+    );
     if (isEligibleYieldDay(candidate, scheduleMode, timeZone)) {
       eligibleDates.push(candidate);
     } else {
@@ -149,11 +255,6 @@ function roundDecimal(value: Prisma.Decimal | number | string, decimals: number)
   return new Prisma.Decimal(value).toDecimalPlaces(decimals, Prisma.Decimal.ROUND_HALF_UP);
 }
 
-/**
- * Builds an illustrative variable daily allocation schedule across eligible processing days
- * (skipping Saturdays & Sundays when configured as WEEKDAYS_ONLY) where the cumulative sum
- * reconciles on the final eligible day to match totalReturnRate and expectedTotalReturn exactly.
- */
 export function generateVariableDailySchedule(params: {
   durationDays: number;
   totalReturnRate: Prisma.Decimal | number | string;
@@ -305,9 +406,6 @@ export function generateVariableDailySchedule(params: {
   };
 }
 
-/**
- * Parses plan custom daily rate array if configured, returning normalized rates or null.
- */
 export function extractCustomDailyRates(jsonVal: unknown): number[] | null {
   if (!Array.isArray(jsonVal) || jsonVal.length === 0) return null;
   const nums = jsonVal.map((v) => Number(v));
@@ -316,10 +414,6 @@ export function extractCustomDailyRates(jsonVal: unknown): number[] | null {
 
 let schedulerSweeperInFlight = false;
 
-/**
- * Atomically settles a single pending/failed InvestmentDailySchedule item using row-level
- * locking, exact Decimal arithmetic, idempotency protection, and wallet negative-carry tracking.
- */
 export async function settleScheduleItemInternal(
   prisma: PrismaClient,
   scheduleId: string,
@@ -373,7 +467,6 @@ export async function settleScheduleItemInternal(
       inv.yieldSchedule ?? snapObj.yieldSchedule ?? inv.plan?.yieldSchedule,
     );
 
-    // Backend business-logic guard: never credit WEEKDAYS_ONLY items slated on Sat/Sun
     if (!isEligibleYieldDay(schedule.scheduledDate, scheduleMode, tz)) {
       await tx.investmentDailySchedule.update({
         where: { id: schedule.id },
@@ -382,7 +475,6 @@ export async function settleScheduleItemInternal(
       return { skippedWeekend: true, settled: false, amount: new Prisma.Decimal(0) };
     }
 
-    // Prevent weekend yield execution on Saturday/Sunday unless finalizing prior eligible weekday catchup on weekend maturity
     if (
       scheduleMode === 'WEEKDAYS_ONLY' &&
       isWeekendDateInTimezone(evalNow, tz) &&
@@ -393,9 +485,58 @@ export async function settleScheduleItemInternal(
 
     await tx.$queryRaw`SELECT id FROM investments WHERE id = ${inv.id} FOR UPDATE`;
     const freshInv = await tx.investment.findUniqueOrThrow({ where: { id: inv.id } });
+
+    if (!freshInv.autoYieldEnabled || freshInv.principalAmount.lte(0)) {
+      await tx.investmentDailySchedule.update({
+        where: { id: schedule.id },
+        data: {
+          status: 'SKIPPED',
+          errorMessage: 'Automated yield disabled or zero active principal.',
+        },
+      });
+      return { alreadySettled: true, settled: false, amount: new Prisma.Decimal(0) };
+    }
+
+    if (
+      getCalendarDateKeyInTimezone(evalNow, tz) <=
+        getCalendarDateKeyInTimezone(freshInv.startDate, tz) ||
+      new Date(schedule.scheduledDate).getTime() > evalNow.getTime()
+    ) {
+      return { settled: false, amount: new Prisma.Decimal(0) };
+    }
+
     const wallet = await callbacks.lockUserWallet(tx, inv.userId, inv.asset || 'USDT');
 
-    const scheduledAmt = roundDecimal(schedule.scheduledAmount, 8);
+    let scheduledAmt = roundDecimal(schedule.scheduledAmount, 8);
+    if (scheduledAmt.gt(0) && freshInv.expectedTotalReturn.gt(0)) {
+      const futureNegCount = await tx.investmentDailySchedule.count({
+        where: {
+          investmentId: inv.id,
+          status: 'PENDING',
+          dayNumber: { gt: schedule.dayNumber },
+          scheduledAmount: { lt: 0 },
+        },
+      });
+      if (futureNegCount === 0) {
+        const remainingCap = Prisma.Decimal.max(
+          new Prisma.Decimal(0),
+          freshInv.expectedTotalReturn.minus(freshInv.accruedYieldNet),
+        );
+        if (remainingCap.lte(0)) {
+          await tx.investmentDailySchedule.update({
+            where: { id: schedule.id },
+            data: {
+              status: 'SKIPPED',
+              errorMessage: 'Agreed total investment return already distributed.',
+            },
+          });
+          return { alreadySettled: true, settled: false, amount: new Prisma.Decimal(0) };
+        }
+        if (scheduledAmt.gt(remainingCap)) {
+          scheduledAmt = roundDecimal(remainingCap, 8);
+        }
+      }
+    }
     const totalEquity = wallet.availableBalance
       .plus(wallet.lockedBalance)
       .plus(wallet.investedBalance);
@@ -648,10 +789,6 @@ export async function settleScheduleItemInternal(
   return txResult;
 }
 
-/**
- * Runs a full automated daily yield distribution + recovery sweep across all due pending
- * or recoverable failed schedule items, logging a persistent YieldJobRun audit record.
- */
 export async function runAutomatedYieldSweep(
   prisma: PrismaClient,
   callbacks: YieldEngineCallbacks,
@@ -712,7 +849,7 @@ export async function runAutomatedYieldSweep(
         investment: {
           status: { in: [InvestmentStatus.ACTIVE, InvestmentStatus.MATURED] },
           autoYieldEnabled: true,
-          // During weekends, only process EVERY_DAY investments; WEEKDAYS_ONLY resumes Monday
+          principalAmount: { gt: 0 },
           ...(weekendNow ? { yieldSchedule: 'EVERY_DAY' } : {}),
           ...(options.userIdFilter ? { userId: options.userIdFilter } : {}),
         },
@@ -721,19 +858,38 @@ export async function runAutomatedYieldSweep(
       take: 150,
       select: {
         id: true,
+        status: true,
+        attempts: true,
+        updatedAt: true,
         investmentId: true,
         dayNumber: true,
         scheduledDate: true,
         investment: {
           select: {
+            startDate: true,
             yieldSchedule: true,
           },
         },
       },
     });
 
-    // Secondary explicit weekday guard in application logic
+    // Secondary explicit weekday + activation-day + retry backoff guard in application logic
+    const todayTzKey = getCalendarDateKeyInTimezone(now, tz);
     const dueSchedules = rawDueSchedules.filter((row) => {
+      if (row.investment?.startDate) {
+        const startTzKey = getCalendarDateKeyInTimezone(row.investment.startDate, tz);
+        if (todayTzKey <= startTzKey) return false;
+      }
+      if (
+        row.status === 'FAILED' &&
+        options.triggerType !== 'MANUAL_ADMIN_RUN' &&
+        options.triggerType !== 'STARTUP_RECOVERY'
+      ) {
+        const backoffMinutes = Math.min(30, 2 ** Math.max(0, (row.attempts || 1) - 1));
+        if (now.getTime() - new Date(row.updatedAt).getTime() < backoffMinutes * 60_000) {
+          return false;
+        }
+      }
       const mode = normalizeYieldScheduleMode(row.investment?.yieldSchedule);
       if (mode === 'WEEKDAYS_ONLY' && weekendNow) return false;
       return isEligibleYieldDay(row.scheduledDate, mode, tz);
@@ -795,6 +951,21 @@ export async function runAutomatedYieldSweep(
             },
           })
           .catch(() => undefined);
+        await callbacks
+          .recordAudit({
+            actorRole: 'SYSTEM_SCHEDULER',
+            action: AuditAction.YIELD_SCHEDULER_RUN,
+            targetType: 'YIELD_SCHEDULE',
+            targetId: row.id,
+            newValue: {
+              status: 'FAILED',
+              investmentId: row.investmentId,
+              dayNumber: row.dayNumber,
+              attempt: (row.attempts || 0) + 1,
+              error: msg.slice(0, 300),
+            },
+          })
+          .catch(() => undefined);
       }
     }
 
@@ -842,10 +1013,6 @@ export async function runAutomatedYieldSweep(
   }
 }
 
-/**
- * Authorized manual yield correction (positive credit or negative adjustment) with
- * mandatory audit reason and full double-entry ledger + negative-carry protection.
- */
 export async function applyManualYieldCorrectionInternal(
   prisma: PrismaClient,
   callbacks: YieldEngineCallbacks,
@@ -1098,20 +1265,16 @@ export async function applyManualYieldCorrectionInternal(
   return result;
 }
 
-/**
- * Computes comprehensive user Investment Portfolio & Performance analytics.
- */
 export async function getUserInvestmentPortfolioSummary(
   prisma: PrismaClient,
   userId: string,
   options?: { range?: string; dateFrom?: string; dateTo?: string },
 ) {
   const tz = getConfiguredBusinessTimezone();
-  const weekendNow = isWeekendDateInTimezone(new Date(), tz);
   const now = new Date();
-  const startOfUtcDay = new Date(now);
-  startOfUtcDay.setUTCHours(0, 0, 0, 0);
-  const todayKey = startOfUtcDay.toISOString().slice(0, 10);
+  const weekendNow = isWeekendDateInTimezone(now, tz);
+  const startOfBusinessDay = getStartOfDayInTimezone(now, tz);
+  const todayKey = getCalendarDateKeyInTimezone(now, tz);
 
   const rawRange = String(options?.range || '30d').toLowerCase();
   const range = ['7d', '30d', '90d', 'ytd', 'all', 'custom'].includes(rawRange) ? rawRange : '30d';
@@ -1207,10 +1370,10 @@ export async function getUserInvestmentPortfolioSummary(
 
   for (const r of recentYieldRecords) {
     const amt = new Prisma.Decimal(r.amount || 0);
-    if (r.creditedAt >= startOfUtcDay) {
+    if (r.creditedAt >= startOfBusinessDay) {
       todayYieldAllocation = todayYieldAllocation.plus(amt);
     }
-    const dayKey = r.creditedAt.toISOString().slice(0, 10);
+    const dayKey = getCalendarDateKeyInTimezone(r.creditedAt, tz);
     const cur = byDate.get(dayKey) || {
       settledPos: new Prisma.Decimal(0),
       settledNeg: new Prisma.Decimal(0),
@@ -1227,7 +1390,7 @@ export async function getUserInvestmentPortfolioSummary(
   }
 
   for (const s of pendingSchedules) {
-    const dayKey = s.scheduledDate.toISOString().slice(0, 10);
+    const dayKey = getCalendarDateKeyInTimezone(s.scheduledDate, tz);
     const cur = byDate.get(dayKey) || {
       settledPos: new Prisma.Decimal(0),
       settledNeg: new Prisma.Decimal(0),
@@ -1255,13 +1418,14 @@ export async function getUserInvestmentPortfolioSummary(
 
   if (rawSortedDates.length > 0) {
     let windowStartCal: Date;
+    const todayAnchorUtc = new Date(`${todayKey}T00:00:00.000Z`);
     let windowEndCal: Date = new Date(`${rawSortedDates[rawSortedDates.length - 1]}T00:00:00.000Z`);
-    if (windowEndCal < startOfUtcDay) windowEndCal = new Date(startOfUtcDay);
+    if (windowEndCal < todayAnchorUtc) windowEndCal = new Date(todayAnchorUtc);
 
     if (options?.dateFrom) {
       const parsedFrom = new Date(`${options.dateFrom.slice(0, 10)}T00:00:00.000Z`);
       windowStartCal = Number.isNaN(parsedFrom.getTime())
-        ? new Date(startOfUtcDay.getTime() - 29 * 86_400_000)
+        ? new Date(todayAnchorUtc.getTime() - 29 * 86_400_000)
         : parsedFrom;
       if (options?.dateTo) {
         const parsedTo = new Date(`${options.dateTo.slice(0, 10)}T00:00:00.000Z`);
@@ -1270,13 +1434,13 @@ export async function getUserInvestmentPortfolioSummary(
         }
       }
     } else if (range === '7d') {
-      windowStartCal = new Date(startOfUtcDay.getTime() - 6 * 86_400_000);
+      windowStartCal = new Date(todayAnchorUtc.getTime() - 6 * 86_400_000);
     } else if (range === '30d') {
-      windowStartCal = new Date(startOfUtcDay.getTime() - 29 * 86_400_000);
+      windowStartCal = new Date(todayAnchorUtc.getTime() - 29 * 86_400_000);
     } else if (range === '90d') {
-      windowStartCal = new Date(startOfUtcDay.getTime() - 89 * 86_400_000);
+      windowStartCal = new Date(todayAnchorUtc.getTime() - 89 * 86_400_000);
     } else if (range === 'ytd') {
-      windowStartCal = new Date(Date.UTC(startOfUtcDay.getUTCFullYear(), 0, 1));
+      windowStartCal = new Date(Date.UTC(todayAnchorUtc.getUTCFullYear(), 0, 1));
     } else {
       windowStartCal = new Date(`${rawSortedDates[0]}T00:00:00.000Z`);
     }
@@ -1383,16 +1547,11 @@ export async function getUserInvestmentPortfolioSummary(
   };
 }
 
-/**
- * Comprehensive Master Admin Automated Yield Management dashboard overview:
- * liabilities, funding coverage, upcoming maturities, failed/pending alerts, and job runs.
- */
 export async function getAdminAutomatedYieldOverview(prisma: PrismaClient) {
   const now = new Date();
   const tz = getConfiguredBusinessTimezone();
   const weekendNow = isWeekendDateInTimezone(now, tz);
-  const startOfUtcDay = new Date(now);
-  startOfUtcDay.setUTCHours(0, 0, 0, 0);
+  const startOfUtcDay = getStartOfDayInTimezone(now, tz);
   const next30Days = new Date(now.getTime() + 30 * 86_400_000);
 
   const [
@@ -1635,6 +1794,7 @@ export async function getAdminAutomatedYieldOverview(prisma: PrismaClient) {
   return {
     isWeekendNow: weekendNow,
     businessTimezone: tz,
+    dailyCreditTimeLabel: '12:00 PM IST',
     schedulerStatus: weekendNow ? 'WEEKEND_BREAK' : 'ACTIVE_WEEKDAY',
     lastSuccessfulCreditAt: lastSettledRow?.creditedAt
       ? lastSettledRow.creditedAt.toISOString()
@@ -1706,10 +1866,6 @@ export async function getAdminAutomatedYieldOverview(prisma: PrismaClient) {
   };
 }
 
-/**
- * Seeds per-investment deterministic daily yield schedule rows inside an active Prisma
- * transaction right after investment creation, locking original plan terms on the position.
- */
 export async function seedScheduleRowsForInvestment(
   tx: PrismaTransactionClient,
   investment: {
@@ -1783,6 +1939,329 @@ export async function seedScheduleRowsForInvestment(
   return { expectedTotalReturn, totalRateDec, yieldSchedule, scheduleCount: items.length };
 }
 
+export async function backfillAndNormalizeYieldSchedules(
+  prisma: PrismaClient,
+  callbacks?: Pick<YieldEngineCallbacks, 'recordAudit'>,
+): Promise<{
+  backfilledInvestmentsCount: number;
+  createdScheduleRowsCount: number;
+  normalizedPendingRowsCount: number;
+  reconciledAlreadyPaidCount: number;
+}> {
+  const tz = getConfiguredBusinessTimezone();
+  let acquiredLock = false;
+
+  try {
+    const lockRes = await prisma.$queryRaw<Array<{ acquired: number | bigint | null }>>`
+        SELECT GET_LOCK('navrix_yield_backfill_lock', 0) AS acquired
+      `.catch(() => [{ acquired: 1 }]);
+    acquiredLock = Number(lockRes?.[0]?.acquired ?? 0) === 1;
+    if (!acquiredLock) {
+      return {
+        backfilledInvestmentsCount: 0,
+        createdScheduleRowsCount: 0,
+        normalizedPendingRowsCount: 0,
+        reconciledAlreadyPaidCount: 0,
+      };
+    }
+
+    let backfilledInvestmentsCount = 0;
+    let createdScheduleRowsCount = 0;
+    let normalizedPendingRowsCount = 0;
+    let reconciledAlreadyPaidCount = 0;
+
+    const investmentsWithPending = await prisma.investment.findMany({
+      where: {
+        status: { in: [InvestmentStatus.ACTIVE, InvestmentStatus.MATURED] },
+        dailySchedules: { some: { status: 'PENDING' } },
+      },
+      select: {
+        id: true,
+        investmentUid: true,
+        startDate: true,
+        yieldSchedule: true,
+        nextYieldAt: true,
+        dailySchedules: {
+          where: { status: { in: ['PENDING', 'SETTLED', 'FAILED'] } },
+          orderBy: { dayNumber: 'asc' },
+          select: { id: true, dayNumber: true, scheduledDate: true, status: true },
+        },
+      },
+    });
+
+    for (const inv of investmentsWithPending) {
+      const startParts = getCalendarPartsInTimezone(inv.startDate, tz);
+      const mode = normalizeYieldScheduleMode(inv.yieldSchedule);
+      const usedDayKeys = new Set<string>();
+
+      for (const s of inv.dailySchedules) {
+        if (s.status !== 'PENDING') {
+          usedDayKeys.add(getCalendarDateKeyInTimezone(s.scheduledDate, tz));
+        }
+      }
+
+      for (const s of inv.dailySchedules) {
+        if (s.status !== 'PENDING') continue;
+        let targetParts = getCalendarPartsInTimezone(s.scheduledDate, tz);
+
+        let offsetShift = 0;
+        while (offsetShift < 30) {
+          const candidateParts = addCalendarDaysToDateParts(
+            targetParts.year,
+            targetParts.month,
+            targetParts.day,
+            offsetShift,
+          );
+          const candidateNoon = buildLocalTimeInTimezone(
+            candidateParts.year,
+            candidateParts.month,
+            candidateParts.day,
+            DAILY_YIELD_HOUR_LOCAL,
+            DAILY_YIELD_MINUTE_LOCAL,
+            0,
+            tz,
+          );
+          const afterStart = candidateParts.key > startParts.key;
+          const eligible = isEligibleYieldDay(candidateNoon, mode, tz);
+          if (afterStart && eligible && !usedDayKeys.has(candidateParts.key)) {
+            targetParts = candidateParts;
+            break;
+          }
+          offsetShift += 1;
+        }
+
+        usedDayKeys.add(targetParts.key);
+        const exactNoon = buildLocalTimeInTimezone(
+          targetParts.year,
+          targetParts.month,
+          targetParts.day,
+          DAILY_YIELD_HOUR_LOCAL,
+          DAILY_YIELD_MINUTE_LOCAL,
+          0,
+          tz,
+        );
+
+        if (Math.abs(new Date(s.scheduledDate).getTime() - exactNoon.getTime()) > 1000) {
+          await prisma.investmentDailySchedule.update({
+            where: { id: s.id },
+            data: { scheduledDate: exactNoon },
+          });
+          normalizedPendingRowsCount += 1;
+        }
+      }
+
+      const nextPending = await prisma.investmentDailySchedule.findFirst({
+        where: { investmentId: inv.id, status: { in: ['PENDING', 'FAILED'] } },
+        orderBy: { dayNumber: 'asc' },
+        select: { scheduledDate: true },
+      });
+      const nextTs = nextPending?.scheduledDate ?? null;
+      if ((inv.nextYieldAt?.getTime() ?? null) !== (nextTs?.getTime() ?? null)) {
+        await prisma.investment.update({
+          where: { id: inv.id },
+          data: { nextYieldAt: nextTs },
+        });
+      }
+    }
+
+    // Step 2: Backfill legacy active/matured investments that have zero dailySchedules rows
+    const missingScheduleInvs = await prisma.investment.findMany({
+      where: {
+        status: { in: [InvestmentStatus.ACTIVE, InvestmentStatus.MATURED] },
+        principalAmount: { gt: 0 },
+        dailySchedules: { none: {} },
+      },
+      include: {
+        plan: {
+          select: {
+            durationDays: true,
+            totalReturnRate: true,
+            interestRate: true,
+            indicativeMinRate: true,
+            autoYieldEnabled: true,
+            yieldSchedule: true,
+            dailyYieldScheduleJson: true,
+          },
+        },
+        interestRecords: {
+          orderBy: { creditedAt: 'asc' },
+          select: {
+            id: true,
+            amount: true,
+            isAutomated: true,
+            entryType: true,
+            periodKey: true,
+            creditedAt: true,
+          },
+        },
+      },
+    });
+
+    for (const inv of missingScheduleInvs) {
+      const snap = (
+        inv.termsSnapshot && typeof inv.termsSnapshot === 'object' ? inv.termsSnapshot : {}
+      ) as Record<string, unknown>;
+
+      const durationDays = Math.max(
+        1,
+        Number(
+          snap.durationDays ||
+            inv.plan?.durationDays ||
+            Math.round((inv.maturityDate.getTime() - inv.startDate.getTime()) / 86_400_000) ||
+            30,
+        ),
+      );
+      const rawRate =
+        Number(inv.totalReturnRate || 0) > 0
+          ? inv.totalReturnRate
+          : Number(inv.interestRate || 0) > 0
+            ? inv.interestRate
+            : inv.plan?.totalReturnRate && Number(inv.plan.totalReturnRate) > 0
+              ? inv.plan.totalReturnRate
+              : inv.plan?.interestRate && Number(inv.plan.interestRate) > 0
+                ? inv.plan.interestRate
+                : inv.plan?.indicativeMinRate || 0;
+      const totalRateDec = roundDecimal(rawRate || 0, 4);
+      const yieldMode = normalizeYieldScheduleMode(
+        inv.yieldSchedule ?? snap.yieldSchedule ?? inv.plan?.yieldSchedule ?? 'WEEKDAYS_ONLY',
+      );
+      const customRates = extractCustomDailyRates(inv.plan?.dailyYieldScheduleJson);
+
+      const { expectedTotalReturn, items } = generateVariableDailySchedule({
+        durationDays,
+        totalReturnRate: totalRateDec,
+        principalAmount: inv.principalAmount,
+        startDate: inv.startDate,
+        yieldSchedule: yieldMode,
+        timezone: tz,
+        customDailyRates: customRates,
+      });
+
+      if (items.length === 0) continue;
+
+      const resolvedExpected =
+        Number(inv.expectedTotalReturn || 0) > 0
+          ? roundDecimal(inv.expectedTotalReturn, 8)
+          : expectedTotalReturn;
+
+      // Determine how much of the agreed scheduled return was already satisfied prior to backfill
+      let automatedCreditedSum = new Prisma.Decimal(0);
+      let latestAutomatedCreditAt: Date | null = null;
+      for (const ir of inv.interestRecords) {
+        if (ir.isAutomated && !String(ir.periodKey || '').includes('BONUS')) {
+          automatedCreditedSum = automatedCreditedSum.plus(ir.amount || 0);
+          latestAutomatedCreditAt = ir.creditedAt;
+        }
+      }
+
+      const priorDistributed = Prisma.Decimal.max(
+        automatedCreditedSum,
+        new Prisma.Decimal(inv.accruedYieldNet || 0),
+      );
+      const alreadyFullyCovered = resolvedExpected.gt(0) && priorDistributed.gte(resolvedExpected);
+
+      await prisma.$transaction(async (tx) => {
+        await tx.$queryRaw`SELECT id FROM investments WHERE id = ${inv.id} FOR UPDATE`;
+        const existingCount = await tx.investmentDailySchedule.count({
+          where: { investmentId: inv.id },
+        });
+        if (existingCount > 0) return;
+
+        let runningCovered = new Prisma.Decimal(0);
+        let settledDaysCount = 0;
+        const rowsToInsert = items.map((item) => {
+          let rowStatus = 'PENDING';
+          let settledAt: Date | null = null;
+          let errorMessage: string | null = null;
+
+          if (alreadyFullyCovered) {
+            rowStatus = 'SKIPPED';
+            errorMessage =
+              'Agreed total investment return already satisfied prior to schedule backfill.';
+            reconciledAlreadyPaidCount += 1;
+          } else if (
+            automatedCreditedSum.gt(0) &&
+            item.scheduledAmount.gt(0) &&
+            runningCovered.plus(item.scheduledAmount).lte(automatedCreditedSum)
+          ) {
+            rowStatus = 'SETTLED';
+            settledAt = latestAutomatedCreditAt || new Date();
+            runningCovered = runningCovered.plus(item.scheduledAmount);
+            settledDaysCount = item.dayNumber;
+            reconciledAlreadyPaidCount += 1;
+          }
+
+          return {
+            investmentId: inv.id,
+            dayNumber: item.dayNumber,
+            scheduledDate: item.scheduledDate,
+            periodKey: item.periodKey,
+            scheduledRate: item.scheduledRate,
+            scheduledAmount: item.scheduledAmount,
+            entryType: item.entryType,
+            status: rowStatus,
+            settledAt,
+            errorMessage,
+          };
+        });
+
+        await tx.investmentDailySchedule.createMany({
+          data: rowsToInsert,
+          skipDuplicates: true,
+        });
+
+        const firstPending = rowsToInsert.find((r) => r.status === 'PENDING');
+        await tx.investment.update({
+          where: { id: inv.id },
+          data: {
+            totalReturnRate:
+              Number(inv.totalReturnRate || 0) > 0 ? inv.totalReturnRate : totalRateDec,
+            expectedTotalReturn: resolvedExpected,
+            yieldSchedule: yieldMode,
+            lastYieldDay: Math.max(inv.lastYieldDay, settledDaysCount),
+            nextYieldAt: inv.autoYieldEnabled && firstPending ? firstPending.scheduledDate : null,
+          },
+        });
+
+        if (callbacks?.recordAudit) {
+          await callbacks.recordAudit(
+            {
+              actorRole: 'SYSTEM_MIGRATION',
+              action: AuditAction.YIELD_SCHEDULER_RUN,
+              targetType: 'INVESTMENT',
+              targetId: inv.investmentUid,
+              newValue: {
+                event: 'YIELD_SCHEDULE_BACKFILLED',
+                scheduleCount: rowsToInsert.length,
+                alreadySatisfiedSlots: settledDaysCount,
+                fullyCoveredPrior: alreadyFullyCovered,
+                businessTimezone: tz,
+              },
+            },
+            tx,
+          );
+        }
+
+        backfilledInvestmentsCount += 1;
+        createdScheduleRowsCount += rowsToInsert.length;
+      });
+    }
+
+    return {
+      backfilledInvestmentsCount,
+      createdScheduleRowsCount,
+      normalizedPendingRowsCount,
+      reconciledAlreadyPaidCount,
+    };
+  } finally {
+    if (acquiredLock) {
+      await prisma.$queryRaw`SELECT RELEASE_LOCK('navrix_yield_backfill_lock')`.catch(
+        () => undefined,
+      );
+    }
+  }
+}
+
 const WEEKDAY_LABELS = [
   'Sunday',
   'Monday',
@@ -1821,11 +2300,6 @@ export interface CompleteScheduleTimelineRow {
   notes: string | null;
 }
 
-/**
- * Builds the complete day-by-day investment schedule view from startDate through maturityDate,
- * preserving original terms, explicit Saturday/Sunday exclusions for WEEKDAYS_ONLY plans,
- * due/scheduled/failed states, manual adjustments, and cumulative decimal running balances.
- */
 export async function buildCompleteInvestmentScheduleView(
   prisma: PrismaClient,
   uidOrId: string,
@@ -1894,20 +2368,11 @@ export async function buildCompleteInvestmentScheduleView(
 
   const scheduledByDayKey = new Map<string, (typeof inv.dailySchedules)[number]>();
   for (const s of inv.dailySchedules || []) {
-    const key = new Date(s.scheduledDate).toISOString().slice(0, 10);
+    const key = getCalendarDateKeyInTimezone(new Date(s.scheduledDate), tz);
     scheduledByDayKey.set(key, s);
   }
 
-  const startAnchor = new Date(
-    Date.UTC(
-      startUtc.getUTCFullYear(),
-      startUtc.getUTCMonth(),
-      startUtc.getUTCDate(),
-      startUtc.getUTCHours(),
-      startUtc.getUTCMinutes(),
-      startUtc.getUTCSeconds(),
-    ),
-  );
+  const startParts = getCalendarPartsInTimezone(startUtc, tz);
 
   const timeline: CompleteScheduleTimelineRow[] = [];
   let runningCumulative = new Prisma.Decimal(0);
@@ -1918,9 +2383,26 @@ export async function buildCompleteInvestmentScheduleView(
   const seenInterestIds = new Set<string>();
 
   for (let calDay = 1; calDay <= totalCalendarDays; calDay++) {
-    const calDate = new Date(startAnchor.getTime() + calDay * 86_400_000);
-    const dayKey = calDate.toISOString().slice(0, 10);
-    const weekdayName = WEEKDAY_LABELS[calDate.getUTCDay()] || 'UTC';
+    const calParts = addCalendarDaysToDateParts(
+      startParts.year,
+      startParts.month,
+      startParts.day,
+      calDay,
+    );
+    const calDate = buildLocalTimeInTimezone(
+      calParts.year,
+      calParts.month,
+      calParts.day,
+      DAILY_YIELD_HOUR_LOCAL,
+      DAILY_YIELD_MINUTE_LOCAL,
+      0,
+      tz,
+    );
+    const dayKey = calParts.key;
+    const weekdayName =
+      new Intl.DateTimeFormat('en-US', { timeZone: tz, weekday: 'long' }).format(calDate) ||
+      WEEKDAY_LABELS[calDate.getUTCDay()] ||
+      'Monday';
     const sched = scheduledByDayKey.get(dayKey);
     const isWeekend = isWeekendDateInTimezone(calDate, tz);
 
@@ -1938,6 +2420,12 @@ export async function buildCompleteInvestmentScheduleView(
         actualAmtDec = ir ? new Prisma.Decimal(ir.amount || 0) : schedAmtDec;
         runningCumulative = runningCumulative.plus(actualAmtDec);
         completedEligibleDays += 1;
+      } else if (sched.status === 'SKIPPED') {
+        if (isWeekend && yieldMode === 'WEEKDAYS_ONLY') {
+          displayStatus = 'SKIPPED_WEEKEND';
+        } else {
+          displayStatus = 'ADJUSTED';
+        }
       } else if (inv.status === InvestmentStatus.CANCELLED) {
         displayStatus = 'CANCELLED';
       } else if (sched.status === 'FAILED') {
@@ -1989,7 +2477,7 @@ export async function buildCompleteInvestmentScheduleView(
         creditedAt: null,
         ledgerRef: null,
         interestUid: null,
-        notes: 'Weekend break (Mon–Fri distribution rule)',
+        notes: 'Weekend – No Credit',
       });
     }
   }
@@ -2085,6 +2573,31 @@ export async function buildCompleteInvestmentScheduleView(
   const nextScheduledRow = timeline.find(
     (r) => r.status === 'SCHEDULED' || r.status === 'DUE' || r.status === 'PENDING',
   );
+  const failedCount = timeline.filter((r) => r.status === 'FAILED').length;
+  const dailyYieldAmount = nextScheduledRow
+    ? nextScheduledRow.scheduledYieldAmount
+    : totalEligibleDays > 0
+      ? expectedTotalReturn.div(totalEligibleDays).toFixed(2)
+      : '0.00';
+
+  let manualCreditedDec = new Prisma.Decimal(0);
+  let reconciliationCreditedDec = new Prisma.Decimal(0);
+  let automatedCreditedDec = new Prisma.Decimal(0);
+  for (const ir of inv.interestRecords || []) {
+    const amt = new Prisma.Decimal(ir.amount || 0);
+    if (ir.entryType === 'HISTORICAL_RECONCILIATION') {
+      reconciliationCreditedDec = reconciliationCreditedDec.plus(amt);
+    } else if (!ir.isAutomated || ir.entryType === 'ADMIN_ADJUSTMENT') {
+      manualCreditedDec = manualCreditedDec.plus(amt);
+    } else {
+      automatedCreditedDec = automatedCreditedDec.plus(amt);
+    }
+  }
+  const trueSettledDec =
+    (inv.interestRecords || []).length > 0
+      ? manualCreditedDec.plus(reconciliationCreditedDec).plus(automatedCreditedDec)
+      : actualSettledEarnings;
+  const remainingCalendarDays = Math.max(0, totalCalendarDays - elapsedCalendarDays);
 
   return {
     ...inv,
@@ -2092,20 +2605,31 @@ export async function buildCompleteInvestmentScheduleView(
       planName: inv.plan?.name || String(snap.name || 'Investment Plan'),
       planCode: inv.plan?.code || String(snap.code || ''),
       yieldSchedule: yieldMode,
+      businessTimezone: tz,
+      dailyCreditTimeLabel: '12:00 PM IST',
+      dailyYieldAmount,
       durationDays: totalCalendarDays,
       totalReturnRate: Number(inv.totalReturnRate || inv.interestRate || 0).toFixed(4),
       principalAmount: new Prisma.Decimal(inv.principalAmount).toFixed(2),
       expectedTotalReturn: expectedTotalReturn.toFixed(2),
-      actualSettledEarnings: actualSettledEarnings.toFixed(2),
-      remainingScheduledEarnings: remainingScheduledEarnings.toFixed(2),
+      actualSettledEarnings: trueSettledDec.toFixed(2),
+      manualCreditedTotal: manualCreditedDec.toFixed(2),
+      reconciliationCreditedTotal: reconciliationCreditedDec.toFixed(2),
+      automatedCreditedTotal: automatedCreditedDec.toFixed(2),
+      remainingScheduledEarnings: Prisma.Decimal.max(
+        new Prisma.Decimal(0),
+        expectedTotalReturn.minus(trueSettledDec),
+      ).toFixed(2),
       startDate: inv.startDate,
       maturityDate: inv.maturityDate,
       elapsedCalendarDays,
+      remainingCalendarDays,
       totalCalendarDays,
       elapsedPct,
       totalEligibleDays,
       completedEligibleDays,
       remainingEligibleDays,
+      failedScheduleCount: failedCount,
       excludedWeekendDays,
       yieldProgressPct,
       lastCreditedAt,
@@ -2123,4 +2647,581 @@ export async function buildCompleteInvestmentScheduleView(
     completeSchedule: filteredTimeline,
     totalTimelineRows: timeline.length,
   };
+}
+
+export interface ReconciliationMigrationItemReport {
+  investmentUid: string;
+  userUid: string;
+  userName: string;
+  planName: string;
+  principalAmount: string;
+  startDate: string;
+  maturityDate: string;
+  durationDays: number;
+  eligibleWeekdaysTotal: number;
+  dueWeekdaysCount: number;
+  expectedTotalReturn: string;
+  totalDueScheduledYield: string;
+  manualPreviouslyCredited: string;
+  automatedPreviouslyCredited: string;
+  reconciliationPreviouslyCredited: string;
+  totalPreviouslyCredited: string;
+  outstandingYield: string;
+  creditedNowUsdt: string;
+  nextScheduledAt: string | null;
+  status:
+    | 'WOULD_CREDIT_RECONCILIATION'
+    | 'CREDITED_RECONCILIATION'
+    | 'RECONCILED_ZERO_DUE'
+    | 'FLAGGED_EXCESS_PRIOR_CREDITS'
+    | 'INSUFFICIENT_TREASURY_FUNDING'
+    | 'SKIPPED_ZERO_PRINCIPAL';
+  notes: string;
+}
+
+/**
+ * Unified one-time & idempotent migration + historical missing-yield reconciliation engine:
+ * - Standardizes all eligible active/matured investments onto Mon–Fri (WEEKDAYS_ONLY) at 12:00 PM IST.
+ * - Counts Saturdays & Sundays inside total investment calendar duration without extending maturityDate.
+ * - Compares due weekday yield since original startDate against actual investment InterestRecords only.
+ * - Credits positive missing balance atomically as "Historical Yield Reconciliation", flags excess credits
+ *   without deducting from wallets, and supports full dryRun preview before committing wallet changes.
+ */
+export async function migrateAndReconcileInvestments(
+  prisma: PrismaClient,
+  callbacks: YieldEngineCallbacks,
+  options: {
+    dryRun?: boolean;
+    adminId?: string | null;
+    actorRole?: string | null;
+    now?: Date;
+    meta?: { ipAddress?: string | null; userAgent?: string | null; requestId?: string | null };
+  } = {},
+) {
+  const dryRun = options.dryRun !== false;
+  const tz = getConfiguredBusinessTimezone();
+  const now = options.now ?? new Date();
+  let acquiredLock = false;
+
+  if (!dryRun) {
+    const lockRes = await prisma.$queryRaw<Array<{ acquired: number | bigint | null }>>`
+        SELECT GET_LOCK('navrix_hist_reconcile_lock', 0) AS acquired
+      `.catch(() => [{ acquired: 1 }]);
+    acquiredLock = Number(lockRes?.[0]?.acquired ?? 0) === 1;
+    if (!acquiredLock) {
+      throw new Error('Historical yield reconciliation migration is already running.');
+    }
+  }
+
+  try {
+    const [depositAgg, withdrawalAgg, investments] = await Promise.all([
+      prisma.deposit.aggregate({
+        where: { status: 'APPROVED' },
+        _sum: { verifiedAmount: true, requestedAmount: true },
+      }),
+      prisma.withdrawal.aggregate({
+        where: { status: 'COMPLETED' },
+        _sum: { amount: true },
+      }),
+      prisma.investment.findMany({
+        where: { status: { in: [InvestmentStatus.ACTIVE, InvestmentStatus.MATURED] } },
+        orderBy: { startDate: 'asc' },
+        include: {
+          user: { select: { id: true, publicUid: true, name: true, email: true } },
+          plan: {
+            select: {
+              name: true,
+              durationDays: true,
+              totalReturnRate: true,
+              interestRate: true,
+              indicativeMinRate: true,
+              dailyYieldScheduleJson: true,
+            },
+          },
+          dailySchedules: {
+            orderBy: { dayNumber: 'asc' },
+            include: { interestRecord: { select: { id: true } } },
+          },
+          interestRecords: {
+            where: { status: 'CREDITED' },
+            orderBy: { creditedAt: 'asc' },
+          },
+        },
+      }),
+    ]);
+
+    const grossIn = new Prisma.Decimal(
+      depositAgg._sum.verifiedAmount || depositAgg._sum.requestedAmount || 0,
+    );
+    const grossOut = new Prisma.Decimal(withdrawalAgg._sum.amount || 0);
+    let availableFunding = Prisma.Decimal.max(new Prisma.Decimal(0), grossIn.minus(grossOut));
+
+    const reportItems: ReconciliationMigrationItemReport[] = [];
+    let totalOutstandingCredited = new Prisma.Decimal(0);
+    let totalFlaggedExcessCount = 0;
+    let totalReconciledCount = 0;
+    let totalCreditedCount = 0;
+
+    for (const inv of investments) {
+      const snap = (
+        inv.termsSnapshot && typeof inv.termsSnapshot === 'object' ? inv.termsSnapshot : {}
+      ) as Record<string, unknown>;
+      const planName = String(inv.plan?.name || snap.name || 'Investment Plan');
+      const principal = roundDecimal(inv.principalAmount || 0, 8);
+
+      if (principal.lte(0)) {
+        reportItems.push({
+          investmentUid: inv.investmentUid,
+          userUid: inv.user.publicUid,
+          userName: inv.user.name,
+          planName,
+          principalAmount: '0.00',
+          startDate: inv.startDate.toISOString(),
+          maturityDate: inv.maturityDate.toISOString(),
+          durationDays: 0,
+          eligibleWeekdaysTotal: 0,
+          dueWeekdaysCount: 0,
+          expectedTotalReturn: '0.00',
+          totalDueScheduledYield: '0.00',
+          manualPreviouslyCredited: '0.00',
+          automatedPreviouslyCredited: '0.00',
+          reconciliationPreviouslyCredited: '0.00',
+          totalPreviouslyCredited: '0.00',
+          outstandingYield: '0.00',
+          creditedNowUsdt: '0.00',
+          nextScheduledAt: null,
+          status: 'SKIPPED_ZERO_PRINCIPAL',
+          notes: 'Skipped zero-principal placeholder record without touching wallet balances.',
+        });
+        continue;
+      }
+
+      const durationDays = Math.max(
+        1,
+        Number(
+          snap.durationDays ||
+            inv.plan?.durationDays ||
+            Math.round((inv.maturityDate.getTime() - inv.startDate.getTime()) / 86_400_000) ||
+            30,
+        ),
+      );
+
+      const rawRate =
+        Number(inv.totalReturnRate || 0) > 0
+          ? inv.totalReturnRate
+          : Number(inv.interestRate || 0) > 0
+            ? inv.interestRate
+            : inv.plan?.totalReturnRate && Number(inv.plan.totalReturnRate) > 0
+              ? inv.plan.totalReturnRate
+              : inv.plan?.interestRate && Number(inv.plan.interestRate) > 0
+                ? inv.plan.interestRate
+                : inv.plan?.indicativeMinRate || 0;
+      const totalRateDec = roundDecimal(rawRate || 0, 4);
+      const yieldMode: YieldScheduleMode = 'WEEKDAYS_ONLY';
+      const customRates = extractCustomDailyRates(inv.plan?.dailyYieldScheduleJson);
+
+      const generated = generateVariableDailySchedule({
+        durationDays,
+        totalReturnRate: totalRateDec,
+        principalAmount: principal,
+        startDate: inv.startDate,
+        yieldSchedule: yieldMode,
+        timezone: tz,
+        customDailyRates: customRates,
+      });
+
+      const resolvedExpected =
+        Number(inv.expectedTotalReturn || 0) > 0
+          ? roundDecimal(inv.expectedTotalReturn, 8)
+          : generated.expectedTotalReturn;
+
+      const existingMatchesEligible =
+        inv.dailySchedules.length === generated.items.length &&
+        inv.dailySchedules.every(
+          (row, idx) =>
+            getCalendarDateKeyInTimezone(row.scheduledDate, tz) ===
+            getCalendarDateKeyInTimezone(generated.items[idx].scheduledDate, tz),
+        );
+
+      const items = existingMatchesEligible
+        ? generated.items.map((genItem, idx) => {
+            const existingRow = inv.dailySchedules[idx];
+            return {
+              ...genItem,
+              scheduledRate: roundDecimal(existingRow.scheduledRate, 4),
+              scheduledAmount: roundDecimal(existingRow.scheduledAmount, 8),
+              entryType: (existingRow.entryType as typeof genItem.entryType) || genItem.entryType,
+            };
+          })
+        : generated.items;
+
+      let manualPrev = new Prisma.Decimal(0);
+      let autoPrev = new Prisma.Decimal(0);
+      let reconcilePrev = new Prisma.Decimal(0);
+      let latestPrevAt: Date | null = null;
+
+      for (const ir of inv.interestRecords) {
+        const amt = roundDecimal(ir.amount || 0, 8);
+        latestPrevAt = ir.creditedAt;
+        if (ir.entryType === 'HISTORICAL_RECONCILIATION') {
+          reconcilePrev = reconcilePrev.plus(amt);
+        } else if (!ir.isAutomated || ir.entryType === 'ADMIN_ADJUSTMENT') {
+          manualPrev = manualPrev.plus(amt);
+        } else {
+          autoPrev = autoPrev.plus(amt);
+        }
+      }
+
+      const totalPreviouslyCredited = roundDecimal(
+        manualPrev.plus(autoPrev).plus(reconcilePrev),
+        8,
+      );
+
+      const nowIstKey = getCalendarDateKeyInTimezone(now, tz);
+      const startIstKey = getCalendarDateKeyInTimezone(inv.startDate, tz);
+      const dueItems = items.filter((item) => {
+        const itemIstKey = getCalendarDateKeyInTimezone(item.scheduledDate, tz);
+        return (
+          itemIstKey > startIstKey &&
+          item.scheduledDate.getTime() <= now.getTime() &&
+          itemIstKey <= nowIstKey
+        );
+      });
+      const totalDueScheduledYield = dueItems.reduce(
+        (acc, it) => acc.plus(it.scheduledAmount),
+        new Prisma.Decimal(0),
+      );
+      const rawOutstanding = roundDecimal(totalDueScheduledYield.minus(totalPreviouslyCredited), 8);
+      // Cap missing reconciliation credit so total cumulative return cannot exceed agreed expectedTotalReturn
+      const maxRemainingAgreed = Prisma.Decimal.max(
+        new Prisma.Decimal(0),
+        resolvedExpected.minus(totalPreviouslyCredited),
+      );
+      const cappedOutstanding = rawOutstanding.gt(0)
+        ? Prisma.Decimal.min(rawOutstanding, maxRemainingAgreed)
+        : rawOutstanding;
+
+      let status: ReconciliationMigrationItemReport['status'] = 'RECONCILED_ZERO_DUE';
+      let creditedNow = new Prisma.Decimal(0);
+      let notes = '';
+
+      if (cappedOutstanding.gt(0)) {
+        if (availableFunding.lt(cappedOutstanding)) {
+          status = 'INSUFFICIENT_TREASURY_FUNDING';
+          notes = `Insufficient net treasury funding (${availableFunding.toFixed(2)} USDT available vs ${cappedOutstanding.toFixed(2)} USDT due).`;
+        } else if (dryRun) {
+          status = 'WOULD_CREDIT_RECONCILIATION';
+          creditedNow = cappedOutstanding;
+          availableFunding = availableFunding.minus(cappedOutstanding);
+          notes = `Dry run: ${dueItems.length} due weekday(s) total ${totalDueScheduledYield.toFixed(2)} USDT; ${cappedOutstanding.toFixed(2)} USDT eligible for Historical Yield Reconciliation.`;
+        } else {
+          creditedNow = cappedOutstanding;
+          availableFunding = availableFunding.minus(cappedOutstanding);
+          status = 'CREDITED_RECONCILIATION';
+          notes = `Historical Yield Reconciliation credited ${cappedOutstanding.toFixed(2)} USDT across ${dueItems.length} missed weekday slot(s).`;
+        }
+      } else if (rawOutstanding.lt(0)) {
+        status = 'FLAGGED_EXCESS_PRIOR_CREDITS';
+        totalFlaggedExcessCount += 1;
+        notes = `Previously credited (${totalPreviouslyCredited.toFixed(2)} USDT) exceeds due scheduled yield (${totalDueScheduledYield.toFixed(2)} USDT). Flagged without deducting wallet balance.`;
+      } else {
+        notes =
+          dueItems.length === 0
+            ? 'No weekday installments due prior to next 12:00 PM IST cycle.'
+            : 'Previously credited yield matches due weekday yield.';
+      }
+
+      const nextFutureSlot = items.find((it) => it.scheduledDate.getTime() > now.getTime()) || null;
+
+      if (!dryRun) {
+        const finalTotalCreditedAfter = totalPreviouslyCredited.plus(
+          status === 'CREDITED_RECONCILIATION' ? creditedNow : new Prisma.Decimal(0),
+        );
+        const alreadyHitFullCap =
+          resolvedExpected.gt(0) && finalTotalCreditedAfter.gte(resolvedExpected);
+
+        await prisma.$transaction(async (tx) => {
+          await tx.$queryRaw`SELECT id FROM investments WHERE id = ${inv.id} FOR UPDATE`;
+          const freshInv = await tx.investment.findUniqueOrThrow({ where: { id: inv.id } });
+
+          // Replace unsettled schedules cleanly with Mon-Fri 12:00 PM IST schedule rows while preserving linked settled InterestRecords
+          const hasSettledScheduleLinks = inv.dailySchedules.some(
+            (s) => s.status === 'SETTLED' && s.interestRecord,
+          );
+          if (!hasSettledScheduleLinks) {
+            await tx.investmentDailySchedule.deleteMany({ where: { investmentId: inv.id } });
+            await tx.investmentDailySchedule.createMany({
+              data: items.map((item) => {
+                const isDue = item.scheduledDate.getTime() <= now.getTime();
+                let rowStatus = 'PENDING';
+                let settledAt: Date | null = null;
+                let errorMessage: string | null = null;
+                if (alreadyHitFullCap) {
+                  rowStatus = isDue ? 'SETTLED' : 'SKIPPED';
+                  settledAt = isDue ? latestPrevAt || now : null;
+                  errorMessage = isDue
+                    ? 'Settled during historical reconciliation.'
+                    : 'Agreed total investment return already reached; future auto-credit skipped.';
+                } else if (isDue && status !== 'INSUFFICIENT_TREASURY_FUNDING') {
+                  rowStatus = 'SETTLED';
+                  settledAt = status === 'CREDITED_RECONCILIATION' ? now : latestPrevAt || now;
+                  errorMessage =
+                    status === 'CREDITED_RECONCILIATION'
+                      ? 'Settled via Historical Yield Reconciliation.'
+                      : 'Covered by prior yield credits.';
+                }
+                return {
+                  investmentId: inv.id,
+                  dayNumber: item.dayNumber,
+                  scheduledDate: item.scheduledDate,
+                  periodKey: item.periodKey,
+                  scheduledRate: item.scheduledRate,
+                  scheduledAmount: item.scheduledAmount,
+                  entryType: item.entryType,
+                  status: rowStatus,
+                  settledAt,
+                  errorMessage,
+                };
+              }),
+              skipDuplicates: true,
+            });
+          } else {
+            // Preserve settled rows with linked InterestRecords, purge future/unsettled weekend or stale rows,
+            // and re-create remaining Mon-Fri 12:00 PM IST weekday schedules cleanly.
+            await tx.investmentDailySchedule.deleteMany({
+              where: { investmentId: inv.id, status: { not: 'SETTLED' } },
+            });
+            const settledRows = inv.dailySchedules.filter((s) => s.status === 'SETTLED');
+            const settledDayKeys = new Set(
+              settledRows.map((s) => getCalendarDateKeyInTimezone(s.scheduledDate, tz)),
+            );
+            const usedPeriodKeys = new Set(settledRows.map((s) => s.periodKey));
+            let nextDayNum = settledRows.reduce(
+              (mx, s) => Math.max(mx, Number(s.dayNumber || 0)),
+              0,
+            );
+            const futureItems = items.filter((item) => {
+              const key = getCalendarDateKeyInTimezone(item.scheduledDate, tz);
+              return !settledDayKeys.has(key);
+            });
+            if (futureItems.length > 0) {
+              await tx.investmentDailySchedule.createMany({
+                data: futureItems.map((item) => {
+                  nextDayNum += 1;
+                  let periodKey = `DAY-${String(nextDayNum).padStart(3, '0')}`;
+                  while (usedPeriodKeys.has(periodKey)) {
+                    nextDayNum += 1;
+                    periodKey = `DAY-${String(nextDayNum).padStart(3, '0')}`;
+                  }
+                  usedPeriodKeys.add(periodKey);
+                  const isDue = item.scheduledDate.getTime() <= now.getTime();
+                  let rowStatus = 'PENDING';
+                  let settledAt: Date | null = null;
+                  let errorMessage: string | null = null;
+                  if (alreadyHitFullCap) {
+                    rowStatus = isDue ? 'SETTLED' : 'SKIPPED';
+                    settledAt = isDue ? latestPrevAt || now : null;
+                    errorMessage = isDue
+                      ? 'Settled during historical reconciliation.'
+                      : 'Agreed total investment return already reached; future auto-credit skipped.';
+                  } else if (isDue && status !== 'INSUFFICIENT_TREASURY_FUNDING') {
+                    rowStatus = 'SETTLED';
+                    settledAt = status === 'CREDITED_RECONCILIATION' ? now : latestPrevAt || now;
+                    errorMessage =
+                      status === 'CREDITED_RECONCILIATION'
+                        ? 'Settled via Historical Yield Reconciliation.'
+                        : 'Covered by prior yield credits.';
+                  }
+                  return {
+                    investmentId: inv.id,
+                    dayNumber: nextDayNum,
+                    scheduledDate: item.scheduledDate,
+                    periodKey,
+                    scheduledRate: item.scheduledRate,
+                    scheduledAmount: item.scheduledAmount,
+                    entryType: item.entryType,
+                    status: rowStatus,
+                    settledAt,
+                    errorMessage,
+                  };
+                }),
+                skipDuplicates: true,
+              });
+            }
+          }
+
+          let updatedCreditedTotal = finalTotalCreditedAfter;
+          const idemKey = `yield:hist-reconcile:${inv.id}`;
+          if (status === 'CREDITED_RECONCILIATION' && creditedNow.gt(0)) {
+            const existingIdem = await tx.ledgerEntry.findUnique({
+              where: { idempotencyKey: idemKey },
+            });
+            if (!existingIdem) {
+              const wallet = await callbacks.lockUserWallet(tx, inv.userId, inv.asset || 'USDT');
+              const equityBefore = wallet.availableBalance
+                .plus(wallet.lockedBalance)
+                .plus(wallet.investedBalance);
+              const ledgerUid = await callbacks.nextReadableUid(tx, 'LED', true);
+              const ledgerEntry = await tx.ledgerEntry.create({
+                data: {
+                  ledgerUid,
+                  userId: inv.userId,
+                  walletId: wallet.id,
+                  transactionType: LedgerTransactionType.INTEREST,
+                  direction: LedgerDirection.CREDIT,
+                  asset: inv.asset || 'USDT',
+                  amount: creditedNow,
+                  balanceBefore: equityBefore,
+                  balanceAfter: equityBefore.plus(creditedNow),
+                  referenceType: 'INVESTMENT',
+                  referenceId: inv.investmentUid,
+                  idempotencyKey: idemKey,
+                  description: `Historical Yield Reconciliation — missing previous interest (${inv.investmentUid})`,
+                  createdById: options.adminId ?? null,
+                },
+              });
+
+              await tx.wallet.update({
+                where: { id: wallet.id },
+                data: {
+                  availableBalance: wallet.availableBalance.plus(creditedNow),
+                  availableProfit: wallet.availableProfit.plus(creditedNow),
+                  version: { increment: 1 },
+                },
+              });
+
+              const interestUid = await callbacks.nextReadableUid(tx, 'INT', true);
+              const pctEquiv = principal.gt(0)
+                ? roundDecimal(creditedNow.div(principal).mul(100), 4)
+                : new Prisma.Decimal(0);
+              await tx.interestRecord.create({
+                data: {
+                  interestUid,
+                  investmentId: inv.id,
+                  userId: inv.userId,
+                  periodKey: `HIST-RECONCILE-${nowIstKey}`,
+                  dayNumber: dueItems.length,
+                  entryType: 'HISTORICAL_RECONCILIATION',
+                  isAutomated: true,
+                  calculationModel: InterestCalculationModel.FIXED_AMOUNT,
+                  rateApplied: pctEquiv,
+                  principalSnapshot: principal,
+                  amount: creditedNow,
+                  ledgerEntryId: ledgerEntry.id,
+                  status: 'CREDITED',
+                  description: 'Historical Yield Reconciliation — missing previous interest',
+                  createdById: options.adminId ?? null,
+                },
+              });
+
+              await callbacks.notifyUser(
+                {
+                  userId: inv.userId,
+                  eventType: NotificationEventType.YIELD_ALLOCATED,
+                  title: 'Historical Yield Reconciliation Credited',
+                  message: `+${creditedNow.toFixed(2)} USDT missing historical yield was reconciled and credited for ${inv.investmentUid}. Future weekday yields continue automatically at 12:00 PM IST.`,
+                  metadata: { investmentUid: inv.investmentUid, amount: creditedNow.toFixed(2) },
+                },
+                tx,
+              );
+            } else {
+              updatedCreditedTotal = totalPreviouslyCredited;
+              creditedNow = new Prisma.Decimal(0);
+              status = 'RECONCILED_ZERO_DUE';
+              notes = 'Historical reconciliation already applied (idempotent guard).';
+            }
+          }
+
+          await tx.investment.update({
+            where: { id: freshInv.id },
+            data: {
+              yieldSchedule: 'WEEKDAYS_ONLY',
+              autoYieldEnabled: true,
+              totalReturnRate: totalRateDec,
+              expectedTotalReturn: resolvedExpected,
+              accruedYieldNet: updatedCreditedTotal,
+              settledEarnings: updatedCreditedTotal,
+              interestAmount: updatedCreditedTotal,
+              lastYieldDay: dueItems.length,
+              nextYieldAt:
+                !alreadyHitFullCap && nextFutureSlot ? nextFutureSlot.scheduledDate : null,
+            },
+          });
+
+          await callbacks.recordAudit(
+            {
+              adminId: options.adminId ?? null,
+              actorRole: options.actorRole || 'SYSTEM_MIGRATION',
+              action: AuditAction.YIELD_SCHEDULER_RUN,
+              targetType: 'INVESTMENT',
+              targetId: inv.investmentUid,
+              newValue: {
+                event: 'HISTORICAL_YIELD_MIGRATION',
+                status,
+                dueWeekdaysCount: dueItems.length,
+                totalDueScheduledYield: totalDueScheduledYield.toFixed(2),
+                totalPreviouslyCredited: totalPreviouslyCredited.toFixed(2),
+                creditedNow: creditedNow.toFixed(2),
+                businessTimezone: tz,
+              },
+              ...(options.meta || {}),
+            },
+            tx,
+          );
+        });
+        invalidateUserPortfolioCache(inv.userId);
+      }
+
+      if (creditedNow.gt(0)) {
+        totalCreditedCount += 1;
+        totalOutstandingCredited = totalOutstandingCredited.plus(creditedNow);
+      }
+      totalReconciledCount += 1;
+
+      reportItems.push({
+        investmentUid: inv.investmentUid,
+        userUid: inv.user.publicUid,
+        userName: inv.user.name,
+        planName,
+        principalAmount: principal.toFixed(2),
+        startDate: inv.startDate.toISOString(),
+        maturityDate: inv.maturityDate.toISOString(),
+        durationDays,
+        eligibleWeekdaysTotal: items.length,
+        dueWeekdaysCount: dueItems.length,
+        expectedTotalReturn: resolvedExpected.toFixed(2),
+        totalDueScheduledYield: totalDueScheduledYield.toFixed(2),
+        manualPreviouslyCredited: manualPrev.toFixed(2),
+        automatedPreviouslyCredited: autoPrev.toFixed(2),
+        reconciliationPreviouslyCredited: reconcilePrev.toFixed(2),
+        totalPreviouslyCredited: totalPreviouslyCredited.toFixed(2),
+        outstandingYield: cappedOutstanding.toFixed(2),
+        creditedNowUsdt: creditedNow.toFixed(2),
+        nextScheduledAt: nextFutureSlot ? nextFutureSlot.scheduledDate.toISOString() : null,
+        status,
+        notes,
+      });
+    }
+
+    return {
+      dryRun,
+      executedAt: now.toISOString(),
+      businessTimezone: tz,
+      availableTreasuryFundingUsdt: availableFunding.toFixed(2),
+      totals: {
+        scanned: investments.length,
+        reconciled: totalReconciledCount,
+        creditedCount: totalCreditedCount,
+        totalOutstandingCreditedUsdt: totalOutstandingCredited.toFixed(2),
+        flaggedExcessCount: totalFlaggedExcessCount,
+      },
+      items: reportItems,
+    };
+  } finally {
+    if (acquiredLock) {
+      await prisma.$queryRaw`SELECT RELEASE_LOCK('navrix_hist_reconcile_lock')`.catch(
+        () => undefined,
+      );
+    }
+  }
 }

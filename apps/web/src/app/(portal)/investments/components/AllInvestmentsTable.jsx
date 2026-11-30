@@ -4,7 +4,13 @@ import * as React from 'react';
 import { ChevronDown, ChevronUp, FileText, Filter, RotateCcw, Search } from 'lucide-react';
 import { EmptyState, formatUsdt, StatusBadge } from '@navrix/ui';
 import { PaginationBar, PdfExportButton } from '../../../../components/TableControls';
-import { computeInvestmentProgress, formatPlanDisplayName } from './InvestmentPositionsGrid';
+import {
+  computeInvestmentProgress,
+  extractScheduleMeta,
+  formatIstDate,
+  formatIstDateTime,
+  formatPlanDisplayName,
+} from './InvestmentPositionsGrid';
 import styles from '../investments.module.css';
 
 export function AllInvestmentsTable({
@@ -175,6 +181,8 @@ export function AllInvestmentsTable({
                       ? inv.expectedTotalReturn
                       : (Number(inv.principalAmount || 0) * returnRate) / 100,
                   );
+                  const remainingAmt = Math.max(0, expected - settled);
+                  const schedMeta = extractScheduleMeta(inv, expected);
 
                   return (
                     <tr
@@ -183,14 +191,17 @@ export function AllInvestmentsTable({
                       className="cursor-pointer border-b border-white/[0.05] last:border-none transition-colors hover:bg-white/[0.025]"
                     >
                       <td className="py-3 pr-3 font-mono font-bold text-amber-300 whitespace-nowrap">
-                        {inv.investmentUid}
+                        <div>{inv.investmentUid}</div>
+                        <div className="text-[10px] font-normal text-slate-400">
+                          Act: {formatIstDate(inv.startDate)}
+                        </div>
                       </td>
                       <td className="py-3 pr-3">
                         <div className="font-semibold text-slate-100">
                           {formatPlanDisplayName(planName, durationDays)}
                         </div>
                         <div className="font-mono text-[11px] text-slate-400">
-                          {returnRate.toFixed(2)}% Period
+                          {returnRate.toFixed(2)}% · Daily {formatUsdt(schedMeta.dailyYield)} USDT
                         </div>
                       </td>
                       <td className="py-3 pr-3 text-right font-mono font-bold text-slate-100 whitespace-nowrap tabular-nums">
@@ -205,16 +216,18 @@ export function AllInvestmentsTable({
                           {settled >= 0 ? '+' : ''}
                           {formatUsdt(settled)} USDT
                         </div>
-                        <div className="text-[11px] text-slate-500">
-                          Target: {formatUsdt(expected)} USDT
+                        <div className="text-[11px] text-slate-400">
+                          Target: {formatUsdt(expected)} · Rem: {formatUsdt(remainingAmt)}
                         </div>
                       </td>
                       <td className="py-3 pr-3 whitespace-nowrap">
-                        <div className="text-slate-200">
-                          {new Date(inv.startDate).toLocaleDateString()}
+                        <div className="text-[11px] font-mono text-amber-300">
+                          {schedMeta.nextCreditAt
+                            ? formatIstDateTime(schedMeta.nextCreditAt)
+                            : 'Completed'}
                         </div>
                         <div className="text-[11px] text-slate-400">
-                          → {new Date(inv.maturityDate).toLocaleDateString()} ({daysLeft}d left)
+                          Mat: {formatIstDate(inv.maturityDate)} ({daysLeft}d left)
                         </div>
                       </td>
                       <td className="py-3 pr-3">
@@ -230,6 +243,12 @@ export function AllInvestmentsTable({
                       </td>
                       <td className="py-3 pr-3">
                         <StatusBadge status={inv.status} />
+                        {schedMeta.total > 0 ? (
+                          <div className="mt-1 text-[10px] font-mono text-slate-400 whitespace-nowrap">
+                            {schedMeta.credited} Credited · {schedMeta.pending} Pending
+                            {schedMeta.failed > 0 ? ` · ${schedMeta.failed} Failed` : ''}
+                          </div>
+                        ) : null}
                       </td>
                       <td className="py-3 text-right whitespace-nowrap">
                         <button
@@ -240,7 +259,7 @@ export function AllInvestmentsTable({
                           }}
                           className="text-xs font-semibold text-amber-400 hover:text-amber-300 cursor-pointer"
                         >
-                          View Details →
+                          View Schedule →
                         </button>
                       </td>
                     </tr>
@@ -358,7 +377,7 @@ export function AllInvestmentsTable({
                           onClick={() => onSelectInvestment(inv)}
                           className="rounded-lg bg-amber-500 px-3 py-1.5 text-xs font-bold text-slate-950"
                         >
-                          View Full Schedule &amp; Statement →
+                          View Schedule →
                         </button>
                       </div>
                     </div>

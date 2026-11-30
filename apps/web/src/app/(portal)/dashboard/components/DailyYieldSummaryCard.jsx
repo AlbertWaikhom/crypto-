@@ -152,14 +152,32 @@ function DailyYieldSummaryCardComponent({ overview }) {
           Last Credit:{' '}
           <strong className="font-medium text-slate-200">
             {summary?.lastCreditedAt
-              ? new Date(summary.lastCreditedAt).toLocaleString()
+              ? `${new Date(summary.lastCreditedAt).toLocaleString('en-US', {
+                  timeZone: 'Asia/Kolkata',
+                  month: 'short',
+                  day: 'numeric',
+                  year: 'numeric',
+                  hour: '2-digit',
+                  minute: '2-digit',
+                  hour12: true,
+                })} IST`
               : 'Not credited yet'}
           </strong>
         </span>
         <span>
           Next Run:{' '}
           <strong className="font-medium text-slate-200">
-            {summary?.nextScheduledAt ? new Date(summary.nextScheduledAt).toLocaleString() : '—'}
+            {summary?.nextScheduledAt
+              ? `${new Date(summary.nextScheduledAt).toLocaleString('en-US', {
+                  timeZone: 'Asia/Kolkata',
+                  month: 'short',
+                  day: 'numeric',
+                  year: 'numeric',
+                  hour: '2-digit',
+                  minute: '2-digit',
+                  hour12: true,
+                })} IST`
+              : '—'}
           </strong>
         </span>
       </div>

@@ -420,7 +420,6 @@ export default function LoginPage() {
                 }}
                 placeholder="you@domain.com"
                 autoComplete="email"
-                autoFocus
                 className={styles.textInput}
               />
               {emailCheck.status === 'not_found' ? (

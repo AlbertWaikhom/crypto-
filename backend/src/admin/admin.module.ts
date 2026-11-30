@@ -3,6 +3,8 @@ import {
   Controller,
   Delete,
   Get,
+  HttpCode,
+  HttpStatus,
   Module,
   Param,
   Patch,
@@ -30,7 +32,7 @@ import {
   MaxLength,
   MinLength,
 } from 'class-validator';
-import { Type } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
 import type { Request, Response } from 'express';
 import { InterestCalculationModel, UserRole as PrismaUserRole } from '@navrix/database';
 import { UserRole } from '@navrix/types';
@@ -202,6 +204,14 @@ export class UpsertPlanDto {
 
   @ApiPropertyOptional()
   @IsOptional()
+  @Transform(({ value }) =>
+    Array.isArray(value)
+      ? value
+          .map((item) => String(item).trim())
+          .filter(Boolean)
+          .join(', ')
+      : value,
+  )
   @IsString()
   supportedNetworks?: string;
 
@@ -389,6 +399,30 @@ export class AdminController {
   })
   async getAutomatedYieldOverview() {
     return this.adminService.getAutomatedYieldOverview();
+  }
+
+  @Post('yield/backfill-schedules')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Backfill missing schedules & normalize pending times to 12:00 PM IST' })
+  async backfillYieldSchedules() {
+    return this.adminService.backfillYieldSchedules();
+  }
+
+  @Post('yield/reconcile-migration')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary:
+      'Dry-run or execute idempotent legacy investment migration & Historical Yield Reconciliation',
+  })
+  async reconcileMigration(
+    @CurrentUser() user: AuthenticatedUser,
+    @Body() body: { dryRun?: boolean },
+    @Req() req: Request,
+  ) {
+    return this.adminService.reconcileLegacyYieldMigration(
+      body?.dryRun !== false,
+      this.buildMeta(user, req),
+    );
   }
 
   @Get('investments/:id/schedule')

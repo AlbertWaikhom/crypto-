@@ -10,6 +10,81 @@ export function formatPlanDisplayName(planName, durationDays) {
   return /\(\d+\s*Days?\)/i.test(base) ? base : `${base} (${durationDays} Days)`;
 }
 
+export function formatIstDateTime(iso) {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '—';
+  return `${d.toLocaleString('en-IN', {
+    timeZone: 'Asia/Kolkata',
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+    hour12: true,
+  })} IST`;
+}
+
+export function formatIstDate(iso) {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '—';
+  return d.toLocaleDateString('en-IN', {
+    timeZone: 'Asia/Kolkata',
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+  });
+}
+
+export function formatPortalYieldEntryLabel(entryType, isAutomated) {
+  const upper = String(entryType || '').toUpperCase();
+  if (upper === 'WEEKEND_EXCLUSION') return 'Weekend – No Credit';
+  if (upper === 'HISTORICAL_RECONCILIATION') return 'Historical Yield Reconciliation';
+  if (isAutomated === false || upper.includes('ADMIN') || upper.includes('MANUAL')) {
+    return 'Manual Yield Credit';
+  }
+  return 'Daily Yield Credit';
+}
+
+export function formatScheduleStatusPill(status) {
+  const s = String(status || '').toUpperCase();
+  if (s === 'SETTLED' || s === 'CREDITED') {
+    return { label: 'Credited', cls: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35' };
+  }
+  if (s === 'FAILED') {
+    return { label: 'Failed', cls: 'bg-rose-500/15 text-rose-300 border-rose-500/35' };
+  }
+  if (s === 'SKIPPED_WEEKEND') {
+    return {
+      label: 'Weekend – No Credit',
+      cls: 'bg-slate-700/40 text-slate-400 border-slate-600/40',
+    };
+  }
+  if (s === 'ADJUSTED') {
+    return { label: 'Adjusted', cls: 'bg-purple-500/15 text-purple-300 border-purple-500/35' };
+  }
+  if (s === 'CANCELLED') {
+    return { label: 'Cancelled', cls: 'bg-slate-600/30 text-slate-300 border-slate-500/30' };
+  }
+  return { label: 'Pending', cls: 'bg-amber-500/15 text-amber-300 border-amber-500/35' };
+}
+
+export function extractScheduleMeta(inv, expectedTotal) {
+  const schedList = inv.dailySchedules || [];
+  const credited = schedList.filter((s) => s.status === 'SETTLED').length;
+  const pending = schedList.filter((s) => s.status === 'PENDING').length;
+  const failed = schedList.filter((s) => s.status === 'FAILED').length;
+  const nextPending = schedList.find((s) => s.status === 'PENDING' || s.status === 'FAILED');
+  const dailyYield = nextPending
+    ? Number(nextPending.scheduledAmount || 0)
+    : schedList.length > 0
+      ? Number(expectedTotal || 0) / schedList.length
+      : 0;
+  const nextCreditAt = nextPending?.scheduledDate || inv.nextYieldAt || null;
+  return { credited, pending, failed, total: schedList.length, dailyYield, nextCreditAt };
+}
+
 export function computeInvestmentProgress(inv) {
   const startMs = new Date(inv.startDate).getTime();
   const endMs = new Date(inv.maturityDate).getTime();
@@ -78,6 +153,7 @@ export function InvestmentPositionsGrid({ investments = [], loading, onSelectInv
             );
             const remainingProj = Math.max(0, expectedTotal - settled);
             const isUnlocked = inv.status === 'COMPLETED';
+            const schedMeta = extractScheduleMeta(inv, expectedTotal);
 
             return (
               <div
@@ -93,6 +169,9 @@ export function InvestmentPositionsGrid({ investments = [], loading, onSelectInv
                       <h3 className="mt-0.5 text-sm sm:text-base font-bold text-slate-100 truncate">
                         {formatPlanDisplayName(planName, durationDays)}
                       </h3>
+                      <div className="mt-0.5 text-[11px] text-slate-400">
+                        Activated: {formatIstDate(inv.startDate)} · Mon–Fri (12:00 PM IST)
+                      </div>
                     </div>
                     <StatusBadge status={inv.status} />
                   </div>
@@ -106,11 +185,14 @@ export function InvestmentPositionsGrid({ investments = [], loading, onSelectInv
                       <div className="mt-0.5 font-mono font-bold text-slate-100 tabular-nums">
                         {formatUsdt(inv.principalAmount)} USDT
                       </div>
+                      <div className="text-[10px] text-sky-300 font-mono">
+                        Daily: {formatUsdt(schedMeta.dailyYield)} USDT
+                      </div>
                     </div>
 
                     <div>
                       <div className="text-[10px] uppercase tracking-wider text-slate-400">
-                        {inv.status === 'ACTIVE' ? 'Settled / Target' : 'Settled Return'}
+                        Credited / Expected
                       </div>
                       <div
                         className={`mt-0.5 font-mono font-bold tabular-nums ${
@@ -120,41 +202,52 @@ export function InvestmentPositionsGrid({ investments = [], loading, onSelectInv
                         {settled >= 0 ? '+' : ''}
                         {formatUsdt(settled)} USDT
                       </div>
-                      <div className="text-[10px] text-slate-500 font-mono">
-                        {totalReturnPct.toFixed(2)}% ({formatUsdt(expectedTotal)} target)
+                      <div className="text-[10px] text-slate-400 font-mono">
+                        Expected: {formatUsdt(expectedTotal)} USDT
                       </div>
                     </div>
 
                     <div>
                       <div className="text-[10px] uppercase tracking-wider text-slate-400">
-                        Maturity
+                        Maturity &amp; Next Credit
                       </div>
                       <div className="mt-0.5 flex items-center gap-1 font-semibold text-slate-200">
                         <Calendar className="h-3 w-3 text-amber-400 shrink-0" />
-                        <span>{new Date(inv.maturityDate).toLocaleDateString()}</span>
+                        <span>{formatIstDate(inv.maturityDate)}</span>
                       </div>
-                      <div className="text-[10px] text-slate-500">
-                        {inv.status === 'ACTIVE'
-                          ? `${daysLeft}d remaining`
-                          : inv.status === 'MATURED'
-                            ? 'Settlement pending'
+                      <div className="text-[10px] text-amber-300 font-mono">
+                        {schedMeta.nextCreditAt
+                          ? `Next: ${formatIstDateTime(schedMeta.nextCreditAt)}`
+                          : inv.status === 'ACTIVE'
+                            ? `${daysLeft}d left`
                             : 'Maturity reached'}
                       </div>
                     </div>
 
                     <div>
                       <div className="text-[10px] uppercase tracking-wider text-slate-400">
-                        Progress
+                        Duration ({elapsedDays}/{durationDays}d)
                       </div>
                       <div className="mt-0.5 flex items-center justify-between text-[11px] font-mono text-slate-200">
                         <span>{pct}%</span>
-                        <span className="text-slate-400">
-                          {elapsedDays}/{durationDays}d
-                        </span>
+                        <span className="text-slate-400">{daysLeft}d left</span>
                       </div>
                       <div className={`${styles.progressTrack} mt-1`}>
                         <div className={styles.progressFill} style={{ width: `${pct}%` }} />
                       </div>
+                      {schedMeta.total > 0 ? (
+                        <div className="mt-1 flex items-center gap-1 text-[10px] font-mono">
+                          <span className="text-emerald-400">{schedMeta.credited} Credited</span>
+                          <span className="opacity-30">·</span>
+                          <span className="text-amber-300">{schedMeta.pending} Pending</span>
+                          {schedMeta.failed > 0 ? (
+                            <>
+                              <span className="opacity-30">·</span>
+                              <span className="text-rose-400">{schedMeta.failed} Failed</span>
+                            </>
+                          ) : null}
+                        </div>
+                      ) : null}
                     </div>
                   </div>
                 </div>

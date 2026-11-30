@@ -190,7 +190,6 @@ export function WithdrawalsTable({
         </div>
       ) : (
         <>
-          {/* Desktop 7-Column Simplified Table */}
           <div className={styles.desktopTableWrap}>
             <table className={styles.table}>
               <thead>

@@ -36,7 +36,10 @@ import {
   generateNavrixPdfBuffer,
   sendPdfResponse,
 } from '../common/pdf-export';
-import { getUserInvestmentPortfolioSummary } from '../common/yield-engine';
+import {
+  buildCompleteInvestmentScheduleView,
+  getUserInvestmentPortfolioSummary,
+} from '../common/yield-engine';
 
 export class AllocateVaultDto {
   @ApiProperty({ example: 'NAVRIX-CORE-30D' })
@@ -261,6 +264,36 @@ export class InvestmentsService {
     }
 
     return { items, total, page: pagination.page, limit: pagination.limit, pagination };
+  }
+
+  async getUserInvestmentSchedule(
+    userId: string,
+    uidOrId: string,
+    filters?: { status?: string; dateFrom?: string; dateTo?: string },
+  ) {
+    const owned = await this.prisma.investment.findFirst({
+      where: {
+        userId,
+        OR: [{ investmentUid: uidOrId }, { id: uidOrId }],
+      },
+      select: { id: true },
+    });
+    if (!owned) {
+      throw new AppException(
+        'INVESTMENT_NOT_FOUND',
+        'Investment record was not found.',
+        HttpStatus.NOT_FOUND,
+      );
+    }
+    const detail = await buildCompleteInvestmentScheduleView(this.prisma, owned.id, filters);
+    if (!detail) {
+      throw new AppException(
+        'INVESTMENT_NOT_FOUND',
+        'Investment record was not found.',
+        HttpStatus.NOT_FOUND,
+      );
+    }
+    return detail;
   }
 
   async getUserInvestment(userId: string, uidOrId: string) {
@@ -550,6 +583,25 @@ export class InvestmentsController {
       req.query as Record<string, unknown>,
       res,
     );
+  }
+
+  @Get(':id/schedule')
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard)
+  @ApiOperation({
+    summary: 'Get complete calendar-day-by-day IST yield schedule for user investment',
+  })
+  async getSchedule(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id') id: string,
+    @Req() req: Request,
+  ) {
+    const q = req.query as Record<string, unknown>;
+    return this.investmentsService.getUserInvestmentSchedule(user.id, id, {
+      status: q?.status ? String(q.status) : undefined,
+      dateFrom: q?.dateFrom ? String(q.dateFrom) : undefined,
+      dateTo: q?.dateTo ? String(q.dateTo) : undefined,
+    });
   }
 
   @Get(':id/statement')

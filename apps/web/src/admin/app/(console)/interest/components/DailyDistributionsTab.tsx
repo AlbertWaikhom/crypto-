@@ -4,7 +4,7 @@ import * as React from 'react';
 import { Eye, RotateCcw, Search, X } from 'lucide-react';
 import { EmptyState, StatusBadge, formatUsdt } from '@navrix/ui';
 import { PaginationBar, PdfExportButton } from '../../../../../components/TableControls';
-import type { AdminInterestRecordRow } from '../types';
+import { formatIstDateTime, formatYieldEntryLabel, type AdminInterestRecordRow } from '../types';
 import styles from '../interest.module.css';
 
 interface DailyDistributionsTabProps {
@@ -189,7 +189,8 @@ export function DailyDistributionsTab({
                       {formatUsdt(amt)} USDT
                     </td>
                     <td className="py-2.5 pr-3 font-mono text-slate-300 whitespace-nowrap">
-                      {r.periodKey}
+                      <div>{formatYieldEntryLabel(r.entryType, r.isAutomated)}</div>
+                      <div className="text-[10px] opacity-65">{r.periodKey}</div>
                     </td>
                     <td className="py-2.5 pr-3">
                       <StatusBadge status={r.status || 'CREDITED'} />
@@ -198,7 +199,7 @@ export function DailyDistributionsTab({
                       {r.ledgerEntry?.ledgerUid || '—'}
                     </td>
                     <td className="py-2.5 text-right text-[11px] text-slate-400 whitespace-nowrap">
-                      {new Date(r.creditedAt).toLocaleString()}
+                      {formatIstDateTime(r.creditedAt)}
                     </td>
                   </tr>
                 );

@@ -15,6 +15,21 @@ function resolvePlanTotalReturn(p) {
   );
 }
 
+function parsePlanNetworks(raw) {
+  const seen = new Set();
+  const list = [];
+  for (const part of String(raw || '').split(',')) {
+    const clean = part.trim().toUpperCase();
+    if (!clean) continue;
+    const norm = clean.replace(/[\s_-]+/g, '');
+    if (!seen.has(norm)) {
+      seen.add(norm);
+      list.push(clean);
+    }
+  }
+  return list.length > 0 ? list : ['BEP20'];
+}
+
 export default function InvestmentPlansPage() {
   const queryClient = useQueryClient();
   const searchParams = useSearchParams();
@@ -22,6 +37,7 @@ export default function InvestmentPlansPage() {
 
   const [detailPlan, setDetailPlan] = React.useState(null);
   const [allocatePlan, setAllocatePlan] = React.useState(null);
+  const [preferredNetworks, setPreferredNetworks] = React.useState({});
   const [allocAmount, setAllocAmount] = React.useState('');
   const [allocSubmitting, setAllocSubmitting] = React.useState(false);
   const [allocError, setAllocError] = React.useState(null);
@@ -143,6 +159,8 @@ export default function InvestmentPlansPage() {
             const isPaused = Boolean(p.isPaused);
             const totalReturnPct = resolvePlanTotalReturn(p);
             const isHighlighted = highlightCode && p.code === highlightCode;
+            const supportedNets = parsePlanNetworks(p.supportedNetworks);
+            const selectedNetwork = preferredNetworks[p.code] || supportedNets[0];
 
             return (
               <div
@@ -202,6 +220,36 @@ export default function InvestmentPlansPage() {
                     </div>
                   </div>
 
+                  <div className="rounded-xl border border-white/[0.06] bg-[#080a0f] px-3 py-2.5">
+                    <div className="flex items-center justify-between gap-2 text-[10px] uppercase text-slate-400">
+                      <span>Supported Networks ({p.supportedAssets || 'USDT'})</span>
+                      {supportedNets.length > 1 ? (
+                        <span className="text-[10px] text-amber-300">Choose preferred</span>
+                      ) : null}
+                    </div>
+                    <div className="mt-1.5 flex flex-wrap gap-1.5">
+                      {supportedNets.map((net) => {
+                        const activeNet = selectedNetwork === net;
+                        return (
+                          <button
+                            key={net}
+                            type="button"
+                            onClick={() =>
+                              setPreferredNetworks((prev) => ({ ...prev, [p.code]: net }))
+                            }
+                            className={`rounded-full border px-2.5 py-0.5 font-mono text-[11px] font-bold transition ${
+                              activeNet
+                                ? 'border-amber-400/70 bg-amber-400/15 text-amber-300'
+                                : 'border-white/10 bg-white/[0.03] text-slate-300 hover:border-amber-400/35'
+                            }`}
+                          >
+                            {net}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
                   <div className="flex items-start gap-1.5 text-[11px] text-slate-400">
                     <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-400" />
                     <span>
@@ -233,7 +281,9 @@ export default function InvestmentPlansPage() {
                           <span>Invest Balance</span>
                         </Button>
                       ) : null}
-                      <Link href={`/deposit?plan=${encodeURIComponent(p.code)}`}>
+                      <Link
+                        href={`/deposit?plan=${encodeURIComponent(p.code)}&network=${encodeURIComponent(selectedNetwork)}`}
+                      >
                         <Button variant="gold" size="sm" disabled={isPaused}>
                           {isPaused ? 'Paused' : 'Deposit & Invest'}
                         </Button>
@@ -278,6 +328,11 @@ export default function InvestmentPlansPage() {
               <div>
                 <strong className="text-slate-100">Total Period Return:</strong>{' '}
                 {resolvePlanTotalReturn(detailPlan).toFixed(2)}%
+              </div>
+              <div>
+                <strong className="text-slate-100">Supported Networks:</strong>{' '}
+                {parsePlanNetworks(detailPlan.supportedNetworks).join(', ')} (
+                {detailPlan.supportedAssets || 'USDT'})
               </div>
               <div>
                 <strong className="text-slate-100">Disclosure:</strong>{' '}

@@ -7,7 +7,13 @@ import { Button, StatusBadge, formatUsdt } from '@navrix/ui';
 import { adminApi } from '../../../../lib/api';
 import { useAdminStore } from '../../../../store/admin-store';
 import { buildQueryString } from '../../../../../components/TableControls';
-import type { CompleteScheduleDetailResponse, CompleteScheduleTimelineRow } from '../types';
+import {
+  formatIstDate,
+  formatIstDateTime,
+  formatYieldEntryLabel,
+  type CompleteScheduleDetailResponse,
+  type CompleteScheduleTimelineRow,
+} from '../types';
 import styles from '../interest.module.css';
 
 interface CompleteScheduleDrawerProps {
@@ -20,12 +26,12 @@ const STATUS_BADGE_MAP: Record<
   { label: string; cls: string }
 > = {
   CREDITED: { label: 'Credited', cls: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35' },
-  SCHEDULED: { label: 'Scheduled', cls: 'bg-sky-500/15 text-sky-300 border-sky-500/35' },
-  DUE: { label: 'Due', cls: 'bg-amber-500/15 text-amber-300 border-amber-500/35' },
+  SCHEDULED: { label: 'Pending', cls: 'bg-sky-500/15 text-sky-300 border-sky-500/35' },
+  DUE: { label: 'Pending', cls: 'bg-amber-500/15 text-amber-300 border-amber-500/35' },
   PENDING: { label: 'Pending', cls: 'bg-amber-500/15 text-amber-300 border-amber-500/35' },
   FAILED: { label: 'Failed', cls: 'bg-rose-500/15 text-rose-300 border-rose-500/35' },
   SKIPPED_WEEKEND: {
-    label: 'Skipped — Weekend',
+    label: 'Weekend – No Credit',
     cls: 'bg-slate-700/40 text-slate-400 border-slate-600/40',
   },
   ADJUSTED: { label: 'Adjusted', cls: 'bg-purple-500/15 text-purple-300 border-purple-500/35' },
@@ -201,7 +207,10 @@ export function CompleteScheduleDrawer({ investmentUid, onClose }: CompleteSched
                   <div className="text-slate-400">Contract Plan</div>
                   <div className="mt-1 font-semibold text-slate-100 truncate">{ov.planName}</div>
                   <div className="text-[11px] text-amber-300 font-mono">
-                    {Number(ov.totalReturnRate).toFixed(2)}% / {ov.durationDays}d
+                    {Number(ov.totalReturnRate).toFixed(2)}% / {ov.durationDays} cal. days
+                  </div>
+                  <div className="text-[11px] text-slate-400 font-mono">
+                    Est. Daily: {formatUsdt(ov.dailyYieldAmount || 0)} USDT
                   </div>
                 </div>
                 <div className={`${styles.innerSurface} p-3`}>
@@ -209,15 +218,25 @@ export function CompleteScheduleDrawer({ investmentUid, onClose }: CompleteSched
                   <div className="mt-1 font-mono font-bold text-slate-100">
                     {formatUsdt(ov.principalAmount)} USDT
                   </div>
-                  <div className="text-[11px] text-slate-400">{ov.capitalLockStatus}</div>
+                  <div className="text-[11px] text-slate-400">
+                    Activated: {formatIstDate(ov.startDate)}
+                  </div>
+                  <div className="text-[11px] text-slate-400">
+                    Maturity: {formatIstDate(ov.maturityDate)}
+                  </div>
                 </div>
                 <div className={`${styles.innerSurface} p-3`}>
-                  <div className="text-slate-400">Actual Settled</div>
+                  <div className="text-slate-400">Total Credited Return</div>
                   <div className="mt-1 font-mono font-bold text-emerald-400">
                     +{formatUsdt(ov.actualSettledEarnings)} USDT
                   </div>
                   <div className="text-[11px] text-slate-400">
                     Expected: {formatUsdt(ov.expectedTotalReturn)} USDT
+                  </div>
+                  <div className="text-[10px] text-slate-400">
+                    Manual: {formatUsdt(ov.manualCreditedTotal || 0)} · Recon:{' '}
+                    {formatUsdt(ov.reconciliationCreditedTotal || 0)} · Auto:{' '}
+                    {formatUsdt(ov.automatedCreditedTotal || 0)}
                   </div>
                 </div>
                 <div className={`${styles.innerSurface} p-3`}>
@@ -226,19 +245,20 @@ export function CompleteScheduleDrawer({ investmentUid, onClose }: CompleteSched
                     {formatUsdt(ov.remainingScheduledEarnings)} USDT
                   </div>
                   <div className="text-[11px] text-slate-400">
-                    Weekends Excluded: {ov.excludedWeekendDays}d
+                    Pending: {ov.remainingEligibleDays} · Credited: {ov.completedEligibleDays} ·
+                    Failed: {ov.failedScheduleCount ?? 0}
                   </div>
                 </div>
                 <div className={`${styles.innerSurface} p-3 col-span-2 sm:col-span-1`}>
-                  <div className="text-slate-400">Term Dates</div>
-                  <div className="mt-1 font-mono text-[11px] text-slate-200">
-                    {new Date(ov.startDate).toLocaleDateString()} →{' '}
-                    {new Date(ov.maturityDate).toLocaleDateString()}
+                  <div className="text-slate-400">Next Credit (IST)</div>
+                  <div className="mt-1 font-mono text-[11px] font-bold text-amber-300">
+                    {ov.nextScheduledAt ? formatIstDateTime(ov.nextScheduledAt) : 'Completed'}
                   </div>
                   <div className="text-[11px] text-slate-400">
-                    {ov.principalReleaseLedgerId
-                      ? `Settled: ${ov.principalReleaseLedgerId}`
-                      : `Next: ${ov.nextScheduledAt ? new Date(ov.nextScheduledAt).toLocaleDateString() : '—'}`}
+                    Days: {ov.elapsedCalendarDays}/{ov.totalCalendarDays} cal. (
+                    {ov.remainingCalendarDays ??
+                      Math.max(0, ov.totalCalendarDays - ov.elapsedCalendarDays)}
+                    d left)
                   </div>
                 </div>
               </div>
@@ -294,10 +314,10 @@ export function CompleteScheduleDrawer({ investmentUid, onClose }: CompleteSched
                   >
                     <option value="ALL">All Statuses</option>
                     <option value="CREDITED">Credited</option>
-                    <option value="SCHEDULED">Scheduled (Future)</option>
-                    <option value="DUE">Due</option>
+                    <option value="SCHEDULED">Pending (Scheduled)</option>
+                    <option value="DUE">Pending (Due)</option>
                     <option value="FAILED">Failed</option>
-                    <option value="SKIPPED_WEEKEND">Skipped — Weekend</option>
+                    <option value="SKIPPED_WEEKEND">Weekend – No Credit</option>
                     <option value="ADJUSTED">Adjusted</option>
                     <option value="CANCELLED">Cancelled</option>
                   </select>
@@ -363,7 +383,9 @@ export function CompleteScheduleDrawer({ investmentUid, onClose }: CompleteSched
                               {r.eligibleDayNumber ? `E${r.eligibleDayNumber}` : '—'}
                             </td>
                             <td className="py-2 px-2.5 font-mono whitespace-nowrap">
-                              {new Date(r.scheduledDate).toISOString().slice(0, 10)}
+                              {isWknd
+                                ? formatIstDate(r.scheduledDate)
+                                : formatIstDateTime(r.scheduledDate)}
                             </td>
                             <td className="py-2 px-2.5">{r.dayOfWeek.slice(0, 3)}</td>
                             <td className="py-2 px-2.5 text-right font-mono whitespace-nowrap">
@@ -393,16 +415,18 @@ export function CompleteScheduleDrawer({ investmentUid, onClose }: CompleteSched
                               </span>
                             </td>
                             <td className="py-2 px-2.5 font-mono text-[11px] whitespace-nowrap">
-                              {r.creditedAt ? new Date(r.creditedAt).toLocaleString() : '—'}
+                              {r.creditedAt ? formatIstDateTime(r.creditedAt) : '—'}
                             </td>
                             <td className="py-2 px-2.5 font-mono text-[11px] text-amber-300 whitespace-nowrap">
                               {r.ledgerRef || r.interestUid || '—'}
                             </td>
                             <td
-                              className="py-2 px-2.5 text-[11px] max-w-[180px] truncate"
-                              title={r.notes || ''}
+                              className="py-2 px-2.5 text-[11px] max-w-[195px] truncate"
+                              title={r.notes || formatYieldEntryLabel(r.entryType)}
                             >
-                              {r.notes || '—'}
+                              {isWknd
+                                ? 'Weekend – No Credit'
+                                : r.notes || formatYieldEntryLabel(r.entryType)}
                             </td>
                           </tr>
                         );

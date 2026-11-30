@@ -36,11 +36,60 @@ const DEFAULT_FALLBACK_WALLETS: Array<{
   },
 ];
 
-function normalizeNetworkToken(network: string): string {
-  return network
+export function normalizeNetworkToken(network: string): string {
+  const token = String(network || '')
     .trim()
     .toUpperCase()
-    .replace(/[\s_]+/g, '');
+    .replace(/[\s_-]+/g, '');
+  if (token === 'BNBSMARTCHAIN' || token === 'BSC' || token === 'BEP20') {
+    return 'BEP20';
+  }
+  if (token === 'TRC20' || token === 'TRON') {
+    return 'TRC20';
+  }
+  if (token === 'ERC20' || token === 'ETHEREUM' || token === 'ETH') {
+    return 'ERC20';
+  }
+  return token;
+}
+
+export function parseSupportedNetworksList(raw?: string | string[] | null): string[] {
+  const items = Array.isArray(raw)
+    ? raw.map((item) => String(item).trim())
+    : String(raw || '')
+        .split(',')
+        .map((item) => item.trim());
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const item of items) {
+    if (!item) continue;
+    const norm = normalizeNetworkToken(item);
+    if (!seen.has(norm)) {
+      seen.add(norm);
+      result.push(norm);
+    }
+  }
+  return result;
+}
+
+export function isPlanCompatibleWithAssetNetwork(
+  plan: { supportedAssets?: string | null; supportedNetworks?: string | null },
+  assetSymbol: string,
+  network: string,
+): boolean {
+  const planAsset = String(plan.supportedAssets || 'USDT')
+    .trim()
+    .toUpperCase();
+  const targetAsset = String(assetSymbol || '')
+    .trim()
+    .toUpperCase();
+  if (planAsset && targetAsset && planAsset !== targetAsset) {
+    return false;
+  }
+  const allowedNetworks = parseSupportedNetworksList(plan.supportedNetworks);
+  if (allowedNetworks.length === 0) return true;
+  const targetNorm = normalizeNetworkToken(network);
+  return allowedNetworks.includes(targetNorm);
 }
 
 /**
@@ -161,12 +210,17 @@ export async function resolveAndValidatePlanAssetNetwork(
     );
   }
 
-  const rawNetwork = String(opts.supportedNetworks ?? '')
-    .trim()
-    .toUpperCase();
+  const rawNetwork = Array.isArray(opts.supportedNetworks)
+    ? opts.supportedNetworks
+        .map((s) => String(s).trim())
+        .filter(Boolean)
+        .join(', ')
+    : String(opts.supportedNetworks ?? '')
+        .trim()
+        .toUpperCase();
   let resolvedNetwork: string;
 
-  if (!rawNetwork || matchedGroup.networks.length === 1) {
+  if (!rawNetwork) {
     resolvedNetwork = matchedGroup.networks[0];
   } else {
     const requestedTokens = rawNetwork
@@ -176,16 +230,13 @@ export async function resolveAndValidatePlanAssetNetwork(
     const activeNormalized = new Map(
       matchedGroup.networks.map((n) => [normalizeNetworkToken(n), n]),
     );
+    const existingTokens = parseSupportedNetworksList(opts.existingNetwork);
     const validResolved: string[] = [];
     for (const token of requestedTokens) {
       const found = activeNormalized.get(normalizeNetworkToken(token));
       if (!found) {
-        if (
-          opts.isUpdate &&
-          opts.existingNetwork &&
-          normalizeNetworkToken(token) === normalizeNetworkToken(opts.existingNetwork)
-        ) {
-          validResolved.push(token);
+        if (opts.isUpdate && existingTokens.includes(normalizeNetworkToken(token))) {
+          if (!validResolved.includes(token)) validResolved.push(token);
         } else {
           throw new VaultValidationError(
             'INVALID_SUPPORTED_NETWORK',
@@ -196,6 +247,13 @@ export async function resolveAndValidatePlanAssetNetwork(
       } else if (!validResolved.includes(found)) {
         validResolved.push(found);
       }
+    }
+    if (validResolved.length === 0) {
+      throw new VaultValidationError(
+        'INVALID_SUPPORTED_NETWORK',
+        'Select at least one supported blockchain network.',
+        400,
+      );
     }
     resolvedNetwork = validResolved.join(', ');
   }

@@ -728,16 +728,50 @@
 /* =============================================================================
    RESPONSIVE OPTIMIZATIONS FOR SMALLER SCREEN SIZES (< 900px)
    ============================================================================= */
-@media (max-width: 900px) {
+/* =============================================================================
+   MOBILE & SHORT-VIEWPORT RESPONSIVE (<900px or landscape/keyboard <=680px)
+   Allows natural document scroll, prevents iOS zoom, keeps desktop untouched.
+   ============================================================================= */
+@media (max-width: 900px), (max-height: 680px) {
   .pageShell {
     min-height: 100dvh;
     height: auto;
+    max-height: none;
+    overflow-x: hidden;
     overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
   }
 
+  .centerStage {
+    flex: 1 0 auto;
+    padding: 0.45rem 0.85rem calc(1.5rem + env(safe-area-inset-bottom, 0px));
+    height: auto;
+    min-height: 0;
+    justify-content: flex-start;
+    overflow: visible;
+  }
+
+  .splitFrame {
+    max-height: none;
+    height: auto;
+    overflow: visible;
+  }
+
+  .leftPane {
+    overflow: visible;
+  }
+
+  .textInput,
+  .otpDigitBox {
+    scroll-margin-block: 5.5rem;
+  }
+}
+
+@media (max-width: 900px) {
   .topUtilityBar {
     padding: 0.65rem 1rem 0.35rem;
     gap: 0.5rem;
+    flex-wrap: wrap;
   }
 
   .securityBadgeFull {
@@ -748,12 +782,6 @@
     display: inline;
   }
 
-  .centerStage {
-    padding: 0.35rem 0.85rem 1.25rem;
-    height: auto;
-    min-height: calc(100dvh - 3.2rem);
-  }
-
   .splitFrame {
     grid-template-columns: 1fr;
     max-width: 440px;
@@ -762,6 +790,7 @@
     max-height: none;
     height: auto;
     border-radius: 20px;
+    overflow: visible;
   }
 
   /* Completely hide right testimonial pane on mobile/tablet */
@@ -772,6 +801,11 @@
   .leftPane {
     padding: 1.25rem 1.25rem;
     overflow: visible;
+  }
+
+  .soloCard {
+    padding: 1.3rem 1.2rem;
+    border-radius: 18px;
   }
 
   .formContainer {
@@ -788,12 +822,13 @@
   }
 
   .fieldGroup {
-    margin-bottom: 0.55rem;
+    margin-bottom: 0.65rem;
   }
 
   .textInput {
-    height: 38px;
-    font-size: 0.84rem;
+    height: 42px;
+    min-height: 42px;
+    font-size: 16px;
   }
 
   .primaryGoldBtn,
@@ -833,8 +868,13 @@
 }
 
 @media (max-width: 420px) {
-  .leftPane {
-    padding: 1.1rem 1rem;
+  .centerStage {
+    padding: 0.35rem 0.65rem calc(1.5rem + env(safe-area-inset-bottom, 0px));
+  }
+
+  .leftPane,
+  .soloCard {
+    padding: 1.05rem 0.95rem;
   }
 
   .homeBackLink {
@@ -857,10 +897,19 @@
     font-size: 0.84rem;
   }
 
+  .otpContainer {
+    gap: 0.2rem;
+    justify-content: center;
+  }
+
+  .otpGroup {
+    gap: 0.22rem;
+  }
+
   .otpDigitBox {
-    width: 38px;
-    height: 46px;
-    font-size: 1.15rem;
+    width: clamp(32px, 10.5vw, 38px);
+    height: clamp(40px, 12vw, 46px);
+    font-size: 1.08rem;
   }
 
   .rulesGrid {

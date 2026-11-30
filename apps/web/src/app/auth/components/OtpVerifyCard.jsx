@@ -26,9 +26,11 @@ export function OtpVerifyCard({
   const [isResending, setIsResending] = React.useState(false);
   const inputRefs = React.useRef([]);
 
-  // Focus first digit box on mount
+  // Focus first digit box on mount only on fine-pointer/desktop devices so mobile keyboards don't unexpectedly pop open
   React.useEffect(() => {
-    inputRefs.current[0]?.focus();
+    if (typeof window !== 'undefined' && window.matchMedia?.('(pointer: fine)').matches) {
+      inputRefs.current[0]?.focus();
+    }
   }, []);
 
   // Support external auto-fill from Dev OTP Toast Preview

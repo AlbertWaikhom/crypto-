@@ -2,7 +2,7 @@
 
 import * as React from 'react';
 import { CalendarDays } from 'lucide-react';
-import type { AutomatedYieldTelemetry } from '../types';
+import { formatIstDateTime, type AutomatedYieldTelemetry } from '../types';
 import styles from '../interest.module.css';
 
 interface WorkingDaySchedulePanelProps {
@@ -23,7 +23,7 @@ export function WorkingDaySchedulePanel({ telemetry }: WorkingDaySchedulePanelPr
           <h2 className="text-sm font-bold text-slate-100">
             Working-Day Yield Schedule &amp; Calendar Breakdown{' '}
             <span className="text-xs font-normal text-slate-400">
-              ({telemetry?.businessTimezone || 'UTC'})
+              ({telemetry?.businessTimezone || 'Asia/Kolkata'} · 12:00 PM IST Mon–Fri)
             </span>
           </h2>
         </div>
@@ -88,7 +88,7 @@ export function WorkingDaySchedulePanel({ telemetry }: WorkingDaySchedulePanelPr
           <div className="text-[11px] text-slate-400">Last Credit</div>
           <div className="mt-0.5 font-mono text-xs font-semibold text-slate-200 tabular-nums">
             {telemetry?.lastSuccessfulCreditAt
-              ? new Date(telemetry.lastSuccessfulCreditAt).toLocaleDateString()
+              ? formatIstDateTime(telemetry.lastSuccessfulCreditAt)
               : 'None yet'}
           </div>
         </div>
@@ -97,7 +97,7 @@ export function WorkingDaySchedulePanel({ telemetry }: WorkingDaySchedulePanelPr
           <div className="text-[11px] text-slate-400">Next Scheduled</div>
           <div className="mt-0.5 font-mono text-xs font-semibold text-amber-300 tabular-nums">
             {telemetry?.nextScheduledCreditAt
-              ? new Date(telemetry.nextScheduledCreditAt).toLocaleDateString()
+              ? formatIstDateTime(telemetry.nextScheduledCreditAt)
               : '—'}
           </div>
         </div>

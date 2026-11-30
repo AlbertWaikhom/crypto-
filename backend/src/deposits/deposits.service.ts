@@ -4,6 +4,7 @@ import { DepositStatus, nextReadableUid, Prisma } from '@navrix/database';
 import { BLOCKCHAIN_DEFAULTS } from '@navrix/config';
 import { isAdminRole, NotificationEventType } from '@navrix/types';
 import { bscTxHashSchema } from '@navrix/validation';
+import { isPlanCompatibleWithAssetNetwork } from '../common/investment-overview';
 import { PrismaService } from '../common/prisma.service';
 import { AppException } from '../common/errors/app.exception';
 import { SettingsService } from '../settings/settings.service';
@@ -145,6 +146,13 @@ export class DepositsService {
         throw new AppException(
           'INVALID_INVESTMENT_PLAN',
           'Selected investment plan does not exist or is currently unavailable.',
+          HttpStatus.BAD_REQUEST,
+        );
+      }
+      if (!isPlanCompatibleWithAssetNetwork(plan, 'USDT', rawNet)) {
+        throw new AppException(
+          'UNSUPPORTED_PLAN_NETWORK',
+          `${plan.name} supports ${plan.supportedAssets} (${plan.supportedNetworks}). Please choose a supported deposit network.`,
           HttpStatus.BAD_REQUEST,
         );
       }

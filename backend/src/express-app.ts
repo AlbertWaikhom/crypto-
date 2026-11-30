@@ -90,12 +90,14 @@ import {
   generateNextVaultCode,
   getActiveWalletAssetsSummary,
   getAdminYieldPlanOverview,
+  isPlanCompatibleWithAssetNetwork,
   peekNextVaultCode,
   resolveAndValidatePlanAssetNetwork,
   VaultValidationError,
 } from './common/investment-overview';
 import {
   applyManualYieldCorrectionInternal,
+  backfillAndNormalizeYieldSchedules,
   buildCompleteInvestmentScheduleView,
   countWeekdayAndWeekendDays,
   getAdminAutomatedYieldOverview,
@@ -103,6 +105,7 @@ import {
   getUserInvestmentPortfolioSummary,
   isEligibleYieldDay,
   isWeekendDateInTimezone,
+  migrateAndReconcileInvestments,
   normalizeYieldScheduleMode,
   runAutomatedYieldSweep,
   seedScheduleRowsForInvestment,
@@ -4491,7 +4494,7 @@ router.get(
       defaultWallet.paymentInstructions,
     );
     const plans = await prisma.investmentPlan.findMany({
-      where: { isActive: true },
+      where: { isActive: true, isArchived: false },
       orderBy: { minAmount: 'asc' },
     });
 
@@ -4666,23 +4669,53 @@ router.post(
           400,
         );
       }
+      if (!isPlanCompatibleWithAssetNetwork(plan, targetWallet.symbol, targetWallet.network)) {
+        return sendError(
+          res,
+          'UNSUPPORTED_PLAN_NETWORK',
+          `${plan.name} supports ${plan.supportedAssets} (${plan.supportedNetworks}). Please choose a supported deposit network.`,
+          400,
+        );
+      }
     }
 
     // One-Step Submission: validate transaction hash + duplicates BEFORE creating deposit
     let normalizedHash: string | null = null;
     let submittedTxTime: Date | null = null;
     if (hasTxHash) {
-      const hashParse = bscTxHashSchema.safeParse(rawTxHash);
-      if (!hashParse.success) {
-        return sendError(
-          res,
-          'INVALID_TRANSACTION_HASH',
-          hashParse.error.issues[0]?.message ||
-            'Enter a valid 66-character BNB Smart Chain transaction hash (0x...).',
-          400,
-        );
+      const upperNet = String(targetWallet.network || 'BEP20').toUpperCase();
+      const isEvmNet =
+        upperNet.includes('BEP') ||
+        upperNet.includes('BSC') ||
+        upperNet.includes('BNB') ||
+        upperNet.includes('ERC') ||
+        upperNet.includes('ETH') ||
+        upperNet.includes('POLYGON') ||
+        upperNet.includes('MATIC');
+      if (isEvmNet) {
+        const hashParse = bscTxHashSchema.safeParse(rawTxHash);
+        if (!hashParse.success) {
+          return sendError(
+            res,
+            'INVALID_TRANSACTION_HASH',
+            hashParse.error.issues[0]?.message ||
+              'Enter a valid 66-character EVM transaction hash (0x...).',
+            400,
+          );
+        }
+        normalizedHash = hashParse.data.toLowerCase();
+      } else {
+        const clean = rawTxHash.trim();
+        if (!/^(0x)?[a-fA-F0-9]{64}$/.test(clean)) {
+          return sendError(
+            res,
+            'INVALID_TRANSACTION_HASH',
+            `Enter a valid 64-character ${targetWallet.network} transaction hash.`,
+            400,
+          );
+        }
+        normalizedHash = clean.toLowerCase();
       }
-      normalizedHash = hashParse.data.toLowerCase();
 
       const [dupSub, dupChain] = await Promise.all([
         prisma.paymentSubmission.findUnique({ where: { transactionHash: normalizedHash } }),
@@ -5698,6 +5731,35 @@ router.get(
       200,
       pagination,
     );
+  }),
+);
+
+router.get(
+  '/investments/:id/schedule',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    await ensureRecentUserSweep(req.userId!);
+    const uidOrId = String(req.params.id);
+    const owned = await prisma.investment.findFirst({
+      where: {
+        userId: req.userId!,
+        OR: [{ investmentUid: uidOrId }, { id: uidOrId }],
+      },
+      select: { id: true },
+    });
+    if (!owned) {
+      return sendError(res, 'INVESTMENT_NOT_FOUND', 'Investment record was not found.', 404);
+    }
+    const rawQuery = req.query as Record<string, unknown>;
+    const detail = await buildCompleteInvestmentScheduleView(prisma, owned.id, {
+      status: rawQuery.status ? String(rawQuery.status) : undefined,
+      dateFrom: rawQuery.dateFrom ? String(rawQuery.dateFrom) : undefined,
+      dateTo: rawQuery.dateTo ? String(rawQuery.dateTo) : undefined,
+    });
+    if (!detail) {
+      return sendError(res, 'INVESTMENT_NOT_FOUND', 'Investment record was not found.', 404);
+    }
+    return sendSuccess(res, detail);
   }),
 );
 
@@ -8607,6 +8669,19 @@ router.get(
         select: { depositUid: true, requestedAmount: true, verifiedAmount: true },
       },
       interestRecords: { orderBy: { creditedAt: 'desc' as const } },
+      dailySchedules: {
+        orderBy: { dayNumber: 'asc' as const },
+        select: {
+          id: true,
+          dayNumber: true,
+          scheduledDate: true,
+          scheduledRate: true,
+          scheduledAmount: true,
+          entryType: true,
+          status: true,
+          settledAt: true,
+        },
+      },
     };
 
     if (!pq.isPaginated && !pq.isPdfExport) {
@@ -9704,6 +9779,34 @@ router.post(
       ...meta,
     });
     return sendSuccess(res, { ...summary, skippedCount });
+  }),
+);
+
+router.post(
+  '/admin/yield/backfill-schedules',
+  requireAuth,
+  requireAdmin,
+  asyncHandler(async (_req, res) => {
+    const cb = getYieldEngineCallbacks();
+    const resBackfill = await backfillAndNormalizeYieldSchedules(prisma, cb);
+    return sendSuccess(res, resBackfill);
+  }),
+);
+
+router.post(
+  '/admin/yield/reconcile-migration',
+  requireAuth,
+  requireAdmin,
+  asyncHandler(async (req, res) => {
+    const dryRun = req.body?.dryRun !== false;
+    const cb = getYieldEngineCallbacks();
+    const report = await migrateAndReconcileInvestments(prisma, cb, {
+      dryRun,
+      adminId: req.userId!,
+      actorRole: req.user.role,
+      meta: getRequestMeta(req),
+    });
+    return sendSuccess(res, report);
   }),
 );
 
@@ -11441,19 +11544,23 @@ async function startUnifiedServer() {
   process.once('SIGTERM', shutdown);
   process.once('SIGINT', shutdown);
 
-  // Start automated Weekday-Only Yield Cron (00:00 Mon-Fri) + Weekend Every-Day check in configured business timezone
+  // Start automated Weekday-Only Yield Cron (12:00 PM IST Mon-Fri in Asia/Kolkata) + Startup Recovery
   const businessTimezone = getConfiguredBusinessTimezone();
   const schedulerCallbacks = getYieldEngineCallbacks();
   setTimeout(() => {
-    runAutomatedYieldSweep(prisma, schedulerCallbacks, {
-      triggerType: 'STARTUP_RECOVERY',
-      processMaturities: () => processDueInvestmentMaturities(),
-    }).catch(() => undefined);
+    backfillAndNormalizeYieldSchedules(prisma, schedulerCallbacks)
+      .then(() =>
+        runAutomatedYieldSweep(prisma, schedulerCallbacks, {
+          triggerType: 'STARTUP_RECOVERY',
+          processMaturities: () => processDueInvestmentMaturities(),
+        }),
+      )
+      .catch(() => undefined);
     processExpiredDeletionRequests(prisma).catch(() => undefined);
   }, 5_000).unref();
 
   const weekdayYieldCron = cron.schedule(
-    '0 0 * * 1-5',
+    '0 12 * * 1-5',
     () => {
       runAutomatedYieldSweep(prisma, schedulerCallbacks, {
         triggerType: 'CRON_DAILY',
@@ -11467,12 +11574,9 @@ async function startUnifiedServer() {
   }
 
   const weekendMaintenanceCron = cron.schedule(
-    '5 0 * * 0,6',
+    '5 12 * * 0,6',
     () => {
-      runAutomatedYieldSweep(prisma, schedulerCallbacks, {
-        triggerType: 'CRON_DAILY',
-        processMaturities: () => processDueInvestmentMaturities(),
-      }).catch(() => undefined);
+      processDueInvestmentMaturities().catch(() => undefined);
     },
     { timezone: businessTimezone },
   );

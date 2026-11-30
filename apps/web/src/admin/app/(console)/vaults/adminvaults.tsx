@@ -17,9 +17,9 @@ import {
   Sparkles,
   Trash2,
 } from 'lucide-react';
-import { Button, EmptyState, formatUsdt } from '@navrix/ui';
+import { Button, cn, EmptyState, formatUsdt } from '@navrix/ui';
 import { adminApi, AdminApiError } from '../../../lib/api';
-import styles from '../interest/interest.module.css';
+import styles from './vaults.module.css';
 
 interface VaultPlanRow {
   id: string;
@@ -60,6 +60,32 @@ interface ActiveWalletAssetsResponse {
 
 const DURATION_PRESETS = [7, 15, 30, 60, 90];
 
+function normalizePlanNetToken(net: string): string {
+  const token = String(net || '')
+    .trim()
+    .toUpperCase()
+    .replace(/[\s_-]+/g, '');
+  if (token === 'BNBSMARTCHAIN' || token === 'BSC' || token === 'BEP20') return 'BEP20';
+  if (token === 'TRC20' || token === 'TRON') return 'TRC20';
+  if (token === 'ERC20' || token === 'ETHEREUM' || token === 'ETH') return 'ERC20';
+  return token;
+}
+
+function parsePlanNetworksArray(raw?: string | null): string[] {
+  const seen = new Set<string>();
+  const list: string[] = [];
+  for (const part of String(raw || '').split(',')) {
+    const clean = part.trim().toUpperCase();
+    if (!clean) continue;
+    const norm = normalizePlanNetToken(clean);
+    if (!seen.has(norm)) {
+      seen.add(norm);
+      list.push(clean);
+    }
+  }
+  return list;
+}
+
 const DEFAULT_FORM = {
   name: '',
   durationDays: '30',
@@ -70,7 +96,7 @@ const DEFAULT_FORM = {
   yieldSchedule: 'WEEKDAYS_ONLY' as 'WEEKDAYS_ONLY' | 'EVERY_DAY',
   minProfitWithdrawal: '20',
   supportedAssets: 'USDT',
-  supportedNetworks: '',
+  supportedNetworks: [] as string[],
   statusValue: 'ACTIVE' as 'ACTIVE' | 'INACTIVE',
 };
 
@@ -178,7 +204,6 @@ export default function AdminVaultsPage({ embedded = false }: { embedded?: boole
     [activeAssets, form.supportedAssets],
   );
   const availableNetworks = selectedAssetGroup?.networks || [];
-  const showNetworkDropdown = availableNetworks.length > 1;
 
   React.useEffect(() => {
     if (editingCode || activeAssets.length === 0) return;
@@ -187,16 +212,28 @@ export default function AdminVaultsPage({ embedded = false }: { embedded?: boole
     const chosenGroup =
       validCurrent || activeAssets.find((a) => a.symbol === preferredAsset) || activeAssets[0];
     const nextAsset = chosenGroup.symbol;
-    const nextNet =
-      chosenGroup.networks.includes(form.supportedNetworks) && chosenGroup.networks.length > 1
-        ? form.supportedNetworks
-        : chosenGroup.networks[0] || '';
+    const validSelected = form.supportedNetworks.filter((n) =>
+      chosenGroup.networks.some(
+        (avail) => normalizePlanNetToken(avail) === normalizePlanNetToken(n),
+      ),
+    );
+    const nextNets =
+      validSelected.length > 0
+        ? validSelected
+        : chosenGroup.networks.length > 0
+          ? [chosenGroup.networks[0]]
+          : [];
 
-    if (nextAsset !== form.supportedAssets || nextNet !== form.supportedNetworks) {
+    const sameAsset = nextAsset === form.supportedAssets;
+    const sameNets =
+      nextNets.length === form.supportedNetworks.length &&
+      nextNets.every((n, idx) => n === form.supportedNetworks[idx]);
+
+    if (!sameAsset || !sameNets) {
       setForm((prev) => ({
         ...prev,
         supportedAssets: nextAsset,
-        supportedNetworks: nextNet,
+        supportedNetworks: nextNets,
       }));
     }
   }, [activeAssets, walletAssetsResp, editingCode, form.supportedAssets, form.supportedNetworks]);
@@ -206,8 +243,29 @@ export default function AdminVaultsPage({ embedded = false }: { embedded?: boole
     setForm((prev) => ({
       ...prev,
       supportedAssets: nextSymbol,
-      supportedNetworks: group?.networks?.[0] || '',
+      supportedNetworks: group?.networks?.[0] ? [group.networks[0]] : [],
     }));
+  };
+
+  const toggleNetworkSelection = (network: string) => {
+    const normTarget = normalizePlanNetToken(network);
+    setForm((prev) => {
+      const exists = prev.supportedNetworks.some(
+        (item) => normalizePlanNetToken(item) === normTarget,
+      );
+      if (exists) {
+        return {
+          ...prev,
+          supportedNetworks: prev.supportedNetworks.filter(
+            (item) => normalizePlanNetToken(item) !== normTarget,
+          ),
+        };
+      }
+      return {
+        ...prev,
+        supportedNetworks: [...prev.supportedNetworks, network],
+      };
+    });
   };
 
   const validateClientForm = (): string | null => {
@@ -237,15 +295,18 @@ export default function AdminVaultsPage({ embedded = false }: { embedded?: boole
     if (!editingCode && activeAssets.length === 0) {
       return 'Configure at least one active receiving wallet in Wallet Management first.';
     }
+    if (availableNetworks.length > 0 && form.supportedNetworks.length === 0) {
+      return 'Select at least one supported blockchain network.';
+    }
     return null;
   };
 
   const savePlanMutation = useMutation({
     mutationFn: () => {
-      const resolvedNetwork =
-        availableNetworks.length <= 1
-          ? availableNetworks[0] || form.supportedNetworks || undefined
-          : form.supportedNetworks || availableNetworks[0];
+      const resolvedNetworks =
+        form.supportedNetworks.length > 0
+          ? form.supportedNetworks.join(', ')
+          : availableNetworks[0] || undefined;
 
       const isActive = form.statusValue === 'ACTIVE';
       const totalRate = Number(form.totalReturnRate);
@@ -261,7 +322,7 @@ export default function AdminVaultsPage({ embedded = false }: { embedded?: boole
         yieldSchedule: form.yieldSchedule,
         minProfitWithdrawal: Number(form.minProfitWithdrawal),
         supportedAssets: form.supportedAssets,
-        supportedNetworks: resolvedNetwork,
+        supportedNetworks: resolvedNetworks,
         isActive,
         isPaused: !isActive,
       };
@@ -290,7 +351,7 @@ export default function AdminVaultsPage({ embedded = false }: { embedded?: boole
       setForm({
         ...DEFAULT_FORM,
         supportedAssets: walletAssetsResp?.defaultAsset || activeAssets[0]?.symbol || 'USDT',
-        supportedNetworks: activeAssets[0]?.networks?.[0] || '',
+        supportedNetworks: activeAssets[0]?.networks?.[0] ? [activeAssets[0].networks[0]] : [],
       });
       void queryClient.invalidateQueries({ queryKey: ['admin-investment-plans'] });
       void queryClient.invalidateQueries({ queryKey: ['admin-vault-next-code'] });
@@ -349,8 +410,18 @@ export default function AdminVaultsPage({ embedded = false }: { embedded?: boole
     setEditingCode(p.code);
     const asset = (p.supportedAssets || 'USDT').toUpperCase();
     const assetGroup = activeAssets.find((a) => a.symbol === asset);
-    const network =
-      (p.supportedNetworks || '').trim().toUpperCase() || assetGroup?.networks?.[0] || '';
+    const parsedNets = parsePlanNetworksArray(p.supportedNetworks);
+    const resolvedNets =
+      parsedNets.length > 0
+        ? parsedNets.map((tok) => {
+            const match = assetGroup?.networks.find(
+              (avail) => normalizePlanNetToken(avail) === normalizePlanNetToken(tok),
+            );
+            return match || tok;
+          })
+        : assetGroup?.networks?.[0]
+          ? [assetGroup.networks[0]]
+          : [];
     const effectiveRate =
       p.totalReturnRate && Number(p.totalReturnRate) > 0
         ? String(Number(p.totalReturnRate))
@@ -372,7 +443,7 @@ export default function AdminVaultsPage({ embedded = false }: { embedded?: boole
           ? String(Number(p.minProfitWithdrawal))
           : '20',
       supportedAssets: asset,
-      supportedNetworks: network,
+      supportedNetworks: resolvedNets,
       statusValue: p.isActive && !p.isPaused ? 'ACTIVE' : 'INACTIVE',
     });
     window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -384,7 +455,7 @@ export default function AdminVaultsPage({ embedded = false }: { embedded?: boole
     setForm({
       ...DEFAULT_FORM,
       supportedAssets: walletAssetsResp?.defaultAsset || activeAssets[0]?.symbol || 'USDT',
-      supportedNetworks: activeAssets[0]?.networks?.[0] || '',
+      supportedNetworks: activeAssets[0]?.networks?.[0] ? [activeAssets[0].networks[0]] : [],
     });
   };
 
@@ -674,20 +745,63 @@ export default function AdminVaultsPage({ embedded = false }: { embedded?: boole
               </div>
             </div>
 
-            {showNetworkDropdown ? (
+            {availableNetworks.length > 0 ? (
               <div>
-                <label className={styles.label}>Supported Network *</label>
-                <select
-                  value={form.supportedNetworks || availableNetworks[0]}
-                  onChange={(e) => setForm({ ...form, supportedNetworks: e.target.value })}
-                  className={styles.input}
-                >
-                  {availableNetworks.map((net) => (
-                    <option key={net} value={net}>
-                      {net}
-                    </option>
-                  ))}
-                </select>
+                <div className="mb-1.5 flex items-center justify-between gap-2">
+                  <label className={cn(styles.label, '!mb-0')}>Supported Networks *</label>
+                  {availableNetworks.length > 1 ? (
+                    <div className="flex items-center gap-2 text-[11px]">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setForm((prev) => ({
+                            ...prev,
+                            supportedNetworks: [...availableNetworks],
+                          }))
+                        }
+                        className="font-semibold text-amber-400 hover:underline"
+                      >
+                        Select All ({availableNetworks.length})
+                      </button>
+                      <span className="opacity-30">|</span>
+                      <span className="opacity-65">{form.supportedNetworks.length} selected</span>
+                    </div>
+                  ) : null}
+                </div>
+                <div className={styles.networkSelectorBox}>
+                  <div className={styles.networkGrid}>
+                    {availableNetworks.map((net) => {
+                      const checked = form.supportedNetworks.some(
+                        (s) => normalizePlanNetToken(s) === normalizePlanNetToken(net),
+                      );
+                      return (
+                        <button
+                          key={net}
+                          type="button"
+                          role="checkbox"
+                          aria-checked={checked}
+                          onClick={() => toggleNetworkSelection(net)}
+                          className={cn(
+                            styles.networkOption,
+                            checked && styles.networkOptionSelected,
+                          )}
+                        >
+                          <span className="font-mono">{net}</span>
+                          <span
+                            className={cn(
+                              'flex h-4 w-4 items-center justify-center rounded border text-[10px]',
+                              checked
+                                ? 'border-amber-400 bg-amber-400 text-slate-950 font-bold'
+                                : 'border-white/25 bg-transparent',
+                            )}
+                          >
+                            {checked ? '✓' : ''}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
               </div>
             ) : null}
 
@@ -907,8 +1021,17 @@ export default function AdminVaultsPage({ embedded = false }: { embedded?: boole
                         </div>
                       </div>
                       <div>
-                        <div className="opacity-60">Supported Asset</div>
-                        <div className="font-mono font-semibold text-amber-300">{assetLabel}</div>
+                        <div className="opacity-60">Supported Asset &amp; Networks</div>
+                        <div className="font-mono font-semibold text-amber-300">
+                          {p.supportedAssets || 'USDT'}
+                        </div>
+                        <div className={styles.networkBadgeRow}>
+                          {parsePlanNetworksArray(p.supportedNetworks).map((net) => (
+                            <span key={net} className={styles.networkPill}>
+                              {net}
+                            </span>
+                          ))}
+                        </div>
                       </div>
                       <div>
                         <div className="opacity-60">Active Investors</div>

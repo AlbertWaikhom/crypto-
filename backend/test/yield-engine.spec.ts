@@ -7,6 +7,7 @@ import {
   getAdminAutomatedYieldOverview,
   getUserInvestmentPortfolioSummary,
   isEligibleYieldDay,
+  migrateAndReconcileInvestments,
   runAutomatedYieldSweep,
   settleScheduleItemInternal,
 } from '../src/common/yield-engine';
@@ -618,5 +619,273 @@ describe('NAVRIX Automated Period Yield Engine (Decimal Math & Reconciliation)',
     expect(overview.executionHealth.totalExecutions).toBe(0);
     expect(overview.executionHealth.successRatePct).toBeNull();
     expect(overview.actionPreview.dueSchedulesCount).toBe(0);
+  });
+
+  it('anchors Mon-Fri 12:00 PM IST schedules strictly starting calendar day(s) after activation', () => {
+    // Nov 30, 2026 09:00 AM IST = 2026-11-30T03:30:00.000Z (Monday morning)
+    const monMorningIst = new Date('2026-11-30T03:30:00.000Z');
+    const monPlan = generateVariableDailySchedule({
+      durationDays: 7,
+      totalReturnRate: 10,
+      principalAmount: 1000,
+      startDate: monMorningIst,
+      yieldSchedule: 'WEEKDAYS_ONLY',
+    });
+
+    // Must start Dec 1 (Tue) 12:00 PM IST = 2026-12-01T06:30:00.000Z (Dec 5-6 weekend excluded -> 5 weekdays across 7 calendar days)
+    expect(monPlan.items).toHaveLength(5);
+    expect(monPlan.items[0].scheduledDate.toISOString()).toBe('2026-12-01T06:30:00.000Z');
+    expect(monPlan.items[monPlan.items.length - 1].scheduledDate.toISOString()).toBe(
+      '2026-12-07T06:30:00.000Z',
+    );
+    expect(monPlan.expectedTotalReturn.toFixed(8)).toBe('100.00000000');
+
+    // Fri Nov 27, 2026 15:00 IST -> Sat/Sun excluded -> First schedule Mon Nov 30 12:00 PM IST
+    const friIst = new Date('2026-11-27T09:30:00.000Z');
+    const friWindow = countWeekdayAndWeekendDays(friIst, 4, 'WEEKDAYS_ONLY', 'Asia/Kolkata');
+    expect(friWindow.totalCalendarDays).toBe(4);
+    expect(friWindow.excludedWeekendDaysCount).toBe(2);
+    expect(friWindow.eligibleDates.map((d) => d.toISOString())).toEqual([
+      '2026-11-30T06:30:00.000Z',
+      '2026-12-01T06:30:00.000Z',
+    ]);
+  });
+
+  it('reconciles historical missing yield cleanly, flags excess without wallet deduction, and stays idempotent', async () => {
+    const investmentsState = [
+      {
+        id: 'inv-shortfall',
+        investmentUid: 'INV-MIG-001',
+        userId: 'usr-1',
+        planId: 'plan-1',
+        principalAmount: new Prisma.Decimal(1000),
+        durationDays: 10,
+        totalReturnRate: new Prisma.Decimal(20),
+        expectedTotalReturn: new Prisma.Decimal(200),
+        accruedYieldGross: new Prisma.Decimal(0),
+        accruedYieldNet: new Prisma.Decimal(0),
+        startDate: new Date('2026-11-26T14:00:00.000Z'), // Nov 26 19:30 IST (Thu)
+        maturityDate: new Date('2026-12-06T14:00:00.000Z'),
+        status: 'ACTIVE',
+        autoYieldEnabled: false,
+        plan: {
+          code: 'TEST',
+          yieldSchedule: 'WEEKDAYS_ONLY',
+          durationDays: 10,
+          totalReturnRate: new Prisma.Decimal(20),
+        },
+      },
+      {
+        id: 'inv-excess',
+        investmentUid: 'INV-MIG-002',
+        userId: 'usr-2',
+        planId: 'plan-1',
+        principalAmount: new Prisma.Decimal(500),
+        durationDays: 10,
+        totalReturnRate: new Prisma.Decimal(10),
+        expectedTotalReturn: new Prisma.Decimal(50),
+        accruedYieldGross: new Prisma.Decimal(80),
+        accruedYieldNet: new Prisma.Decimal(80),
+        startDate: new Date('2026-11-26T14:00:00.000Z'),
+        maturityDate: new Date('2026-12-06T14:00:00.000Z'),
+        status: 'ACTIVE',
+        autoYieldEnabled: true,
+        plan: {
+          code: 'TEST',
+          yieldSchedule: 'WEEKDAYS_ONLY',
+          durationDays: 10,
+          totalReturnRate: new Prisma.Decimal(10),
+        },
+      },
+    ];
+    const interestRecordsState: any[] = [
+      {
+        id: 'ir-excess-1',
+        investmentId: 'inv-excess',
+        amount: new Prisma.Decimal(80),
+        entryType: 'ADMIN_ADJUSTMENT',
+        isAutomated: false,
+      },
+    ];
+    const schedulesState: any[] = [];
+    const walletBalances: Record<string, number> = { 'usr-1': 0, 'usr-2': 80 };
+    const ledgerWrites: any[] = [];
+
+    const evalNow = new Date('2026-11-28T08:00:00.000Z'); // Sat Nov 28 IST -> only Fri Nov 27 is due (2 of 10 calendar days = 1 eligible day = 25 USDT for inv-shortfall? Wait: 10 cal days after Thu Nov 26: Nov 27(Fri), 28(Sat), 29(Sun), 30(Mon), Dec 1(Tue), Dec 2(Wed), Dec 3(Thu), Dec 4(Fri), Dec 5(Sat), Dec 6(Sun) = 6 eligible weekdays => 200/6 = 33.33333333 USDT per day!)
+
+    const ledgerEntries: any[] = [];
+    let uidCounter = 1;
+    const mockCallbacks = {
+      nextReadableUid: async (_tx: any, prefix: string) => `${prefix}-000${uidCounter++}`,
+      lockUserWallet: async (_tx: any, userId: string) => ({
+        id: `w-${userId}`,
+        userId,
+        availableBalance: new Prisma.Decimal(walletBalances[userId] ?? 0),
+        availableProfit: new Prisma.Decimal(walletBalances[userId] ?? 0),
+        lockedBalance: new Prisma.Decimal(0),
+        investedBalance: new Prisma.Decimal(1000),
+      }),
+      notifyUser: async () => undefined,
+      recordAudit: async () => undefined,
+    } as any;
+
+    const makeMockClient = () => ({
+      $queryRaw: async () => [{ acquired: 1 }],
+      investment: {
+        findMany: async () =>
+          investmentsState.map((inv) => ({
+            ...inv,
+            user: {
+              id: inv.userId,
+              publicUid: inv.userId === 'usr-1' ? 'USR-000101' : 'USR-000102',
+              name: inv.userId === 'usr-1' ? 'Shortfall User' : 'Excess User',
+            },
+            dailySchedules: schedulesState.filter((s) => s.investmentId === inv.id),
+            interestRecords: interestRecordsState.filter((r) => r.investmentId === inv.id),
+          })),
+        findUniqueOrThrow: async ({ where }: any) => {
+          const row = investmentsState.find((i) => i.id === where.id);
+          if (!row) throw new Error('Not found');
+          return row;
+        },
+        update: async ({ where, data }: any) => {
+          const row = investmentsState.find((i) => i.id === where.id)!;
+          if (typeof data.accruedYieldGross !== 'undefined') {
+            row.accruedYieldGross =
+              data.accruedYieldGross?.increment !== undefined
+                ? row.accruedYieldGross.plus(data.accruedYieldGross.increment)
+                : new Prisma.Decimal(data.accruedYieldGross);
+          }
+          if (typeof data.accruedYieldNet !== 'undefined') {
+            row.accruedYieldNet =
+              data.accruedYieldNet?.increment !== undefined
+                ? row.accruedYieldNet.plus(data.accruedYieldNet.increment)
+                : new Prisma.Decimal(data.accruedYieldNet);
+          }
+          if (typeof data.autoYieldEnabled === 'boolean')
+            row.autoYieldEnabled = data.autoYieldEnabled;
+          return row;
+        },
+      },
+      investmentDailySchedule: {
+        findMany: async ({ where }: any) =>
+          schedulesState.filter((s) => s.investmentId === where.investmentId),
+        deleteMany: async ({ where }: any) => {
+          let removed = 0;
+          for (let i = schedulesState.length - 1; i >= 0; i--) {
+            if (!where?.investmentId || schedulesState[i].investmentId === where.investmentId) {
+              schedulesState.splice(i, 1);
+              removed++;
+            }
+          }
+          return { count: removed };
+        },
+        createMany: async ({ data }: any) => {
+          for (const d of data) {
+            schedulesState.push({
+              id: `sched-${schedulesState.length + 1}`,
+              ...d,
+            });
+          }
+          return { count: data.length };
+        },
+        update: async ({ where, data }: any) => {
+          const s = schedulesState.find((item) => item.id === where.id);
+          if (s) Object.assign(s, data);
+          return s;
+        },
+        updateMany: async () => ({ count: 0 }),
+      },
+      interestRecord: {
+        findMany: async ({ where }: any) =>
+          interestRecordsState.filter((r) => r.investmentId === where.investmentId),
+        create: async ({ data }: any) => {
+          const rec = { id: `ir-${interestRecordsState.length + 1}`, ...data };
+          interestRecordsState.push(rec);
+          return rec;
+        },
+      },
+      wallet: {
+        findUnique: async ({ where }: any) => ({
+          id: `w-${where.userId}`,
+          userId: where.userId,
+          availableBalance: new Prisma.Decimal(walletBalances[where.userId] ?? 0),
+          availableProfit: new Prisma.Decimal(walletBalances[where.userId] ?? 0),
+        }),
+        update: async ({ where, data }: any) => {
+          const uid = String(where.id || where.userId || '').replace(/^w-/, '');
+          if (data.availableBalance !== undefined) {
+            walletBalances[uid] =
+              data.availableBalance?.increment !== undefined
+                ? (walletBalances[uid] ?? 0) + Number(data.availableBalance.increment)
+                : Number(data.availableBalance);
+          }
+          return { id: where.id, userId: uid };
+        },
+      },
+      ledgerEntry: {
+        findUnique: async ({ where }: any) =>
+          ledgerEntries.find((l) => l.idempotencyKey === where.idempotencyKey) || null,
+        create: async ({ data }: any) => {
+          const entry = { id: `led-${ledgerEntries.length + 1}`, ...data };
+          ledgerEntries.push(entry);
+          return entry;
+        },
+      },
+      deposit: {
+        aggregate: async () => ({
+          _sum: {
+            verifiedAmount: new Prisma.Decimal(100000),
+            requestedAmount: new Prisma.Decimal(100000),
+          },
+        }),
+      },
+      withdrawal: {
+        aggregate: async () => ({ _sum: { amount: new Prisma.Decimal(0) } }),
+      },
+      auditLog: { create: async () => ({}) },
+      $transaction: async (fn: any) => fn(makeMockClient()),
+    });
+
+    const mockDb = makeMockClient() as any;
+
+    const dry = await migrateAndReconcileInvestments(mockDb, mockCallbacks, {
+      dryRun: true,
+      now: evalNow,
+      adminId: 'TEST',
+    });
+    expect(dry.dryRun).toBe(true);
+    expect(dry.totals.creditedCount).toBe(1);
+    expect(dry.totals.flaggedExcessCount).toBe(1);
+    expect(walletBalances['usr-1']).toBe(0);
+    expect(schedulesState).toHaveLength(0);
+
+    const live = await migrateAndReconcileInvestments(mockDb, mockCallbacks, {
+      dryRun: false,
+      now: evalNow,
+      adminId: 'TEST',
+    });
+    expect(live.totals.creditedCount).toBe(1);
+    expect(live.totals.flaggedExcessCount).toBe(1);
+    const reconciledNum = Number(live.totals.totalOutstandingCreditedUsdt);
+    expect(reconciledNum).toBeGreaterThan(0);
+    expect(reconciledNum).toBeLessThanOrEqual(200);
+    expect(walletBalances['usr-1']).toBeCloseTo(reconciledNum, 2);
+    expect(walletBalances['usr-2']).toBe(80); // Never deducted!
+    expect(
+      interestRecordsState.some(
+        (r) => r.investmentId === 'inv-shortfall' && r.entryType === 'HISTORICAL_RECONCILIATION',
+      ),
+    ).toBe(true);
+
+    // Second run must be idempotent (0 new credits)
+    const secondRun = await migrateAndReconcileInvestments(mockDb, mockCallbacks, {
+      dryRun: false,
+      now: evalNow,
+      adminId: 'TEST',
+    });
+    expect(secondRun.totals.creditedCount).toBe(0);
+    expect(Number(secondRun.totals.totalOutstandingCreditedUsdt)).toBe(0);
+    expect(walletBalances['usr-1']).toBeCloseTo(reconciledNum, 2);
   });
 });

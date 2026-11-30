@@ -110,6 +110,17 @@ export interface AdminInvestmentRow {
   maturityDate: string | null;
   status: string;
   yieldSchedule?: string;
+  dailySchedules?: Array<{
+    id: string;
+    dayNumber: number;
+    scheduledDate: string;
+    scheduledRate?: string;
+    scheduledAmount: string;
+    entryType?: string;
+    status: string;
+    settledAt: string | null;
+  }>;
+  interestRecords?: AdminInterestRecordRow[];
   termsSnapshot?: {
     code?: string;
     name?: string;
@@ -253,20 +264,28 @@ export interface CompleteScheduleDetailResponse {
     planName: string;
     planCode: string;
     yieldSchedule: string;
+    businessTimezone?: string;
+    dailyCreditTimeLabel?: string;
+    dailyYieldAmount?: string;
     durationDays: number;
     totalReturnRate: string;
     principalAmount: string;
     expectedTotalReturn: string;
     actualSettledEarnings: string;
+    manualCreditedTotal?: string;
+    reconciliationCreditedTotal?: string;
+    automatedCreditedTotal?: string;
     remainingScheduledEarnings: string;
     startDate: string;
     maturityDate: string;
     elapsedCalendarDays: number;
+    remainingCalendarDays?: number;
     totalCalendarDays: number;
     elapsedPct: number;
     totalEligibleDays: number;
     completedEligibleDays: number;
     remainingEligibleDays: number;
+    failedScheduleCount?: number;
     excludedWeekendDays: number;
     yieldProgressPct: number;
     lastCreditedAt: string | null;
@@ -277,6 +296,43 @@ export interface CompleteScheduleDetailResponse {
   };
   completeSchedule: CompleteScheduleTimelineRow[];
   totalTimelineRows: number;
+}
+
+export function formatIstDateTime(iso: string | null | undefined): string {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '—';
+  return `${d.toLocaleString('en-IN', {
+    timeZone: 'Asia/Kolkata',
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+    hour12: true,
+  })} IST`;
+}
+
+export function formatIstDate(iso: string | null | undefined): string {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '—';
+  return d.toLocaleDateString('en-IN', {
+    timeZone: 'Asia/Kolkata',
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+  });
+}
+
+export function formatYieldEntryLabel(entryType?: string | null, isAutomated?: boolean): string {
+  const upper = String(entryType || '').toUpperCase();
+  if (upper === 'WEEKEND_EXCLUSION') return 'Weekend – No Credit';
+  if (upper === 'HISTORICAL_RECONCILIATION') return 'Historical Yield Reconciliation';
+  if (isAutomated === false || upper.includes('ADMIN') || upper.includes('MANUAL')) {
+    return 'Manual Yield Credit';
+  }
+  return 'Daily Yield Credit';
 }
 
 export function computeRemainingDaysDisplay(inv: AdminInvestmentRow): {

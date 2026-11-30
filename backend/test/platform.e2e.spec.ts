@@ -147,7 +147,17 @@ describe('NAVRIX Live MySQL End-to-End API & Financial Transaction Suite', () =>
         await prisma.user.deleteMany({ where: { id: { in: userIds } } });
       }
 
-      await prisma.investmentPlan.deleteMany({ where: { code: e2ePlanCode } }).catch(() => {});
+      await prisma.investmentPlan
+        .deleteMany({
+          where: {
+            OR: [
+              { code: e2ePlanCode },
+              ...(extraCleanupAuditIds.length > 0 ? [{ code: { in: extraCleanupAuditIds } }] : []),
+              { name: { startsWith: 'MultiNet ' } },
+            ],
+          },
+        })
+        .catch(() => {});
     }
 
     if (app) {
@@ -1629,9 +1639,41 @@ describe('NAVRIX Live MySQL End-to-End API & Financial Transaction Suite', () =>
   }, 60_000);
 
   it('19. Admin Automated Yield overview metrics, complete investment schedule view, and strict RBAC enforcement', async () => {
+    const frankEmail = `e2e.frank.${runHex}@navrix.local`;
+    await request(app.getHttpServer())
+      .post('/api/v1/auth/register')
+      .send({
+        name: 'Frank Yield Tester',
+        email: frankEmail,
+        password: 'NavrixUser2026!',
+        acceptTerms: true,
+      })
+      .expect(201);
+    const frankDb = await prisma.user.findUniqueOrThrow({ where: { email: frankEmail } });
+    extraCleanupUserIds.push(frankDb.id);
+    extraCleanupAuditIds.push(frankDb.publicUid);
+    await prisma.user.update({ where: { id: frankDb.id }, data: { emailVerified: true } });
+    await prisma.wallet.updateMany({
+      where: { userId: frankDb.id },
+      data: { availableBalance: 200 },
+    });
+    const frankLogin = await request(app.getHttpServer())
+      .post('/api/v1/auth/login')
+      .send({ email: frankEmail, password: 'NavrixUser2026!' })
+      .expect(200);
+    const frankToken = frankLogin.body.data.accessToken as string;
+
+    const frankAlloc = await request(app.getHttpServer())
+      .post('/api/v1/investments')
+      .set('Authorization', `Bearer ${frankToken}`)
+      .send({ planCode: e2ePlanCode, amount: 100 })
+      .expect(201);
+    const frankInvUid = frankAlloc.body.data.investmentUid as string;
+    extraCleanupAuditIds.push(frankInvUid);
+
     await request(app.getHttpServer())
       .get('/api/v1/admin/yield/overview')
-      .set('Authorization', `Bearer ${bobToken}`)
+      .set('Authorization', `Bearer ${frankToken}`)
       .expect(403);
 
     const ovRes = await request(app.getHttpServer())
@@ -1643,12 +1685,136 @@ describe('NAVRIX Live MySQL End-to-End API & Financial Transaction Suite', () =>
     expect(ovRes.body.data).toHaveProperty('scheduleSummary');
 
     const schedRes = await request(app.getHttpServer())
-      .get(`/api/v1/admin/investments/${activeInvestmentUid}/schedule`)
+      .get(`/api/v1/admin/investments/${frankInvUid}/schedule`)
       .set('Authorization', `Bearer ${adminToken}`)
       .expect(200);
-    expect(schedRes.body.data.investmentUid).toBe(activeInvestmentUid);
+    expect(schedRes.body.data.investmentUid).toBe(frankInvUid);
     expect(schedRes.body.data).toHaveProperty('overview');
     expect(Array.isArray(schedRes.body.data.completeSchedule)).toBe(true);
     expect(schedRes.body.data.overview.totalCalendarDays).toBeGreaterThanOrEqual(1);
+    expect(schedRes.body.data.overview.dailyCreditTimeLabel).toBe('12:00 PM IST');
+
+    // User schedule endpoint returns IST payload to owner (Frank -> frankInvUid) and blocks non-owner
+    const userSched = await request(app.getHttpServer())
+      .get(`/api/v1/investments/${frankInvUid}/schedule`)
+      .set('Authorization', `Bearer ${frankToken}`)
+      .expect(200);
+    expect(userSched.body.data.investmentUid).toBe(frankInvUid);
+    expect(userSched.body.data.overview.dailyCreditTimeLabel).toBe('12:00 PM IST');
+
+    await request(app.getHttpServer())
+      .get(`/api/v1/investments/${activeInvestmentUid}/schedule`)
+      .set('Authorization', `Bearer ${frankToken}`)
+      .expect(404);
+
+    // Dry-run historical reconciliation report + RBAC
+    await request(app.getHttpServer())
+      .post('/api/v1/admin/yield/reconcile-migration')
+      .set('Authorization', `Bearer ${frankToken}`)
+      .send({ dryRun: true })
+      .expect(403);
+
+    const dryMig = await request(app.getHttpServer())
+      .post('/api/v1/admin/yield/reconcile-migration')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ dryRun: true })
+      .expect(200);
+    expect(dryMig.body.data.dryRun).toBe(true);
+    expect(dryMig.body.data).toHaveProperty('totals');
+    expect(Array.isArray(dryMig.body.data.items)).toBe(true);
+  }, 30_000);
+
+  it('20. Multi-Network Vault Plans creation/edit, dynamic network validation, and incompatible deposit network rejection', async () => {
+    const graceEmail = `e2e.grace.${runHex}@navrix.local`;
+    await request(app.getHttpServer())
+      .post('/api/v1/auth/register')
+      .send({
+        name: 'Grace Network Tester',
+        email: graceEmail,
+        password: 'NavrixUser2026!',
+        acceptTerms: true,
+      })
+      .expect(201);
+    const graceDb = await prisma.user.findUniqueOrThrow({ where: { email: graceEmail } });
+    extraCleanupUserIds.push(graceDb.id);
+    extraCleanupAuditIds.push(graceDb.publicUid);
+    await prisma.user.update({ where: { id: graceDb.id }, data: { emailVerified: true } });
+    const graceLogin = await request(app.getHttpServer())
+      .post('/api/v1/auth/login')
+      .send({ email: graceEmail, password: 'NavrixUser2026!' })
+      .expect(200);
+    const graceToken = graceLogin.body.data.accessToken as string;
+
+    const assetsRes = await request(app.getHttpServer())
+      .get('/api/v1/admin/investment-plans/wallet-assets')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(200);
+    const defaultAsset = String(assetsRes.body.data.defaultAsset || 'USDT');
+    const assetGroups = (assetsRes.body.data.assets || []) as Array<{
+      symbol: string;
+      networks: string[];
+    }>;
+    const targetGroup = assetGroups.find((g) => g.symbol === defaultAsset) || assetGroups[0];
+    const availableNetworks = targetGroup?.networks || [];
+    expect(availableNetworks.length).toBeGreaterThanOrEqual(1);
+
+    const createdMulti = await request(app.getHttpServer())
+      .post('/api/v1/admin/investment-plans')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        name: `MultiNet Vault ${runHex}`,
+        durationDays: 30,
+        minAmount: 50,
+        maxAmount: 10000,
+        indicativeMinRate: 3,
+        indicativeMaxRate: 8,
+        minProfitWithdrawal: 20,
+        supportedAssets: defaultAsset,
+        supportedNetworks: availableNetworks,
+        isActive: true,
+      })
+      .expect(201);
+    const multiCode = createdMulti.body.data.code as string;
+    extraCleanupAuditIds.push(multiCode);
+
+    // Updating with single network restricts deposits on other configured networks
+    const restrictedNet = availableNetworks[0];
+    const updSingle = await request(app.getHttpServer())
+      .put(`/api/v1/admin/investment-plans/${multiCode}`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        name: `MultiNet Restricted ${runHex}`,
+        durationDays: 30,
+        minAmount: 50,
+        maxAmount: 10000,
+        indicativeMinRate: 3,
+        indicativeMaxRate: 8,
+        minProfitWithdrawal: 20,
+        supportedAssets: defaultAsset,
+        supportedNetworks: [restrictedNet],
+        isActive: true,
+      })
+      .expect(200);
+    expect(updSingle.body.data.supportedNetworks).toBeTruthy();
+
+    // If a second active network exists, verify POST /deposits rejects mismatch
+    if (availableNetworks.length >= 2) {
+      const otherNet = availableNetworks[1];
+      await request(app.getHttpServer())
+        .post('/api/v1/deposits')
+        .set('Authorization', `Bearer ${graceToken}`)
+        .send({
+          planCode: multiCode,
+          asset: defaultAsset,
+          network: otherNet,
+          amount: 100,
+        })
+        .expect(400);
+    }
+
+    await request(app.getHttpServer())
+      .delete(`/api/v1/admin/investment-plans/${multiCode}?hard=true`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(200);
   }, 30_000);
 });

@@ -12,11 +12,28 @@ import {
 import styles from './interest-history.module.css';
 
 function formatEntryTypeLabel(record) {
-  const t = String(record.entryType || '');
-  if (t === 'ADMIN_ADJUSTMENT') return 'Authorized Adjustment';
+  const t = String(record.entryType || '').toUpperCase();
+  if (t === 'HISTORICAL_RECONCILIATION') return 'Historical Yield Reconciliation';
+  if (t === 'ADMIN_ADJUSTMENT') return 'Manual Yield Credit';
   if (t === 'FINAL_RECONCILIATION') return 'Final Reconciliation';
   if (t === 'NEGATIVE_ADJUSTMENT' || Number(record.amount) < 0) return 'Scheduled Adjustment';
-  return 'Daily Allocation';
+  if (record.isAutomated === false) return 'Manual Yield Credit';
+  return 'Daily Yield Credit';
+}
+
+function formatIstTimestamp(value) {
+  if (!value) return '—';
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return '—';
+  return `${d.toLocaleString('en-US', {
+    timeZone: 'Asia/Kolkata',
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: true,
+  })} IST`;
 }
 
 export default function InterestHistoryPage() {
@@ -164,7 +181,7 @@ export default function InterestHistoryPage() {
                           {formatUsdt(r.amount)} USDT
                         </td>
                         <td className="py-3.5 text-right text-xs opacity-75">
-                          {new Date(r.creditedAt).toLocaleString()}
+                          {formatIstTimestamp(r.creditedAt)}
                         </td>
                       </tr>
                     );

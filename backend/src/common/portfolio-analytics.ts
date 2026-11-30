@@ -7,7 +7,12 @@ import {
   WithdrawalStatus,
 } from '@navrix/database';
 import {
+  addCalendarDaysToDateParts,
+  buildLocalTimeInTimezone,
   countWeekdayAndWeekendDays,
+  DAILY_YIELD_HOUR_LOCAL,
+  DAILY_YIELD_MINUTE_LOCAL,
+  getCalendarPartsInTimezone,
   getConfiguredBusinessTimezone,
   isWeekendDateInTimezone,
   normalizeYieldScheduleMode,
@@ -550,16 +555,51 @@ export async function getConsolidatedPortfolioOverview(
     expectedMaturityReturn.minus(activeSettledSum),
   );
 
-  // Advance default next scheduled cron timestamp to next weekday (Mon-Fri) when WEEKDAYS_ONLY plans exist
+  // Advance default next scheduled cron timestamp to next weekday 12:00 PM IST when active plans exist
   let nextScheduledIso: string | null = nextScheduleRow?.scheduledDate
     ? nextScheduleRow.scheduledDate.toISOString()
     : null;
   if (!nextScheduledIso && activeCount > 0) {
-    let cursor = new Date(todayStart.getTime() + 86_400_000);
-    while (activeWeekdayCount > 0 && isWeekendDateInTimezone(cursor, tz)) {
-      cursor = new Date(cursor.getTime() + 86_400_000);
+    const nowRef = new Date();
+    let cal = getCalendarPartsInTimezone(nowRef, tz);
+    let candidate = buildLocalTimeInTimezone(
+      cal.year,
+      cal.month,
+      cal.day,
+      DAILY_YIELD_HOUR_LOCAL,
+      DAILY_YIELD_MINUTE_LOCAL,
+      0,
+      tz,
+    );
+    if (candidate.getTime() <= nowRef.getTime()) {
+      cal = addCalendarDaysToDateParts(cal.year, cal.month, cal.day, 1);
+      candidate = buildLocalTimeInTimezone(
+        cal.year,
+        cal.month,
+        cal.day,
+        DAILY_YIELD_HOUR_LOCAL,
+        DAILY_YIELD_MINUTE_LOCAL,
+        0,
+        tz,
+      );
     }
-    nextScheduledIso = cursor.toISOString();
+    for (
+      let guard = 0;
+      guard < 7 && activeWeekdayCount > 0 && isWeekendDateInTimezone(candidate, tz);
+      guard += 1
+    ) {
+      cal = addCalendarDaysToDateParts(cal.year, cal.month, cal.day, 1);
+      candidate = buildLocalTimeInTimezone(
+        cal.year,
+        cal.month,
+        cal.day,
+        DAILY_YIELD_HOUR_LOCAL,
+        DAILY_YIELD_MINUTE_LOCAL,
+        0,
+        tz,
+      );
+    }
+    nextScheduledIso = candidate.toISOString();
   }
 
   const processingStatus: ConsolidatedPortfolioOverview['dailyYieldSummary']['processingStatus'] =

@@ -447,9 +447,11 @@ export default function RegisterPage() {
               <label htmlFor="nv-reg-password" className={styles.fieldLabel}>
                 Password
               </label>
-              <span className="text-[11px] text-slate-400">Country (optional)</span>
+              <span className="hidden sm:inline text-[11px] text-slate-400">
+                Country (optional)
+              </span>
             </div>
-            <div className="grid grid-cols-[1.3fr_0.9fr] gap-2">
+            <div className="grid grid-cols-1 sm:grid-cols-[1.3fr_0.9fr] gap-2">
               <div className={styles.inputWrap}>
                 <input
                   id="nv-reg-password"
@@ -477,14 +479,23 @@ export default function RegisterPage() {
                 </button>
               </div>
 
-              <input
-                type="text"
-                value={country}
-                onChange={(e) => setCountry(e.target.value)}
-                placeholder="Country"
-                autoComplete="country-name"
-                className={styles.textInput}
-              />
+              <div>
+                <label
+                  htmlFor="nv-reg-country"
+                  className="mb-1 block text-[11px] font-semibold text-slate-400 sm:hidden"
+                >
+                  Country (optional)
+                </label>
+                <input
+                  id="nv-reg-country"
+                  type="text"
+                  value={country}
+                  onChange={(e) => setCountry(e.target.value)}
+                  placeholder="Country"
+                  autoComplete="country-name"
+                  className={styles.textInput}
+                />
+              </div>
             </div>
 
             {/* 4-segment strength bar + compact rules */}

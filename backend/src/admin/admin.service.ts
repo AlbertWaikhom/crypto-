@@ -46,8 +46,10 @@ import {
   VaultValidationError,
 } from '../common/investment-overview';
 import {
+  backfillAndNormalizeYieldSchedules,
   buildCompleteInvestmentScheduleView,
   getAdminAutomatedYieldOverview,
+  migrateAndReconcileInvestments,
   seedScheduleRowsForInvestment,
 } from '../common/yield-engine';
 import { invalidateUserPortfolioCache } from '../common/portfolio-analytics';
@@ -913,6 +915,81 @@ export class AdminService {
     return getAdminAutomatedYieldOverview(this.prisma);
   }
 
+  private getYieldCallbacks() {
+    return {
+      nextReadableUid,
+      lockUserWallet: (tx: Prisma.TransactionClient, userId: string, asset = 'USDT') =>
+        this.ledgerService.lockUserWallet(tx, userId, asset),
+      recordAudit: (
+        params: {
+          adminId?: string | null;
+          actorRole?: string | null;
+          action: string;
+          targetType: string;
+          targetId: string;
+          oldValue?: unknown;
+          newValue?: unknown;
+          ipAddress?: string | null;
+          userAgent?: string | null;
+          requestId?: string | null;
+        },
+        tx?: Prisma.TransactionClient,
+      ) =>
+        this.auditService.record(
+          {
+            adminId: params.adminId ?? undefined,
+            actorRole: params.actorRole ?? 'SYSTEM_SCHEDULER',
+            action: params.action as AuditAction,
+            targetType: params.targetType,
+            targetId: params.targetId,
+            oldValue: params.oldValue,
+            newValue: params.newValue,
+            ipAddress: params.ipAddress ?? undefined,
+            userAgent: params.userAgent ?? undefined,
+            requestId: params.requestId ?? undefined,
+          },
+          tx,
+        ),
+      notifyUser: (
+        params: {
+          userId: string;
+          eventType: string;
+          title: string;
+          message: string;
+          metadata?: Record<string, unknown>;
+        },
+        tx?: Prisma.TransactionClient,
+      ) =>
+        this.notificationsService.notifyUser(
+          {
+            userId: params.userId,
+            eventType: params.eventType as NotificationEventType,
+            title: params.title,
+            message: params.message,
+            metadata: params.metadata,
+          },
+          tx,
+        ),
+    };
+  }
+
+  async backfillYieldSchedules() {
+    return backfillAndNormalizeYieldSchedules(this.prisma, this.getYieldCallbacks());
+  }
+
+  async reconcileLegacyYieldMigration(dryRun: boolean, meta: AdminRequestMeta) {
+    return migrateAndReconcileInvestments(this.prisma, this.getYieldCallbacks(), {
+      dryRun,
+      adminId: meta.adminId,
+      actorRole: meta.adminRole,
+      meta: {
+        ipAddress: meta.ipAddress,
+        userAgent: meta.userAgent,
+        requestId: meta.requestId,
+      },
+    });
+  }
+
   async getInvestmentCompleteSchedule(
     uidOrId: string,
     query: { status?: string; dateFrom?: string; dateTo?: string } = {},
@@ -967,6 +1044,19 @@ export class AdminService {
         select: { depositUid: true, requestedAmount: true, verifiedAmount: true },
       },
       interestRecords: { orderBy: { creditedAt: 'desc' as const } },
+      dailySchedules: {
+        orderBy: { dayNumber: 'asc' as const },
+        select: {
+          id: true,
+          dayNumber: true,
+          scheduledDate: true,
+          scheduledRate: true,
+          scheduledAmount: true,
+          entryType: true,
+          status: true,
+          settledAt: true,
+        },
+      },
     };
 
     if (!pq.isPaginated && !pq.isPdfExport) {

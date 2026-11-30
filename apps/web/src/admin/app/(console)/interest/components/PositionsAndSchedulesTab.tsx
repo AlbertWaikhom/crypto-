@@ -6,6 +6,8 @@ import { Button, EmptyState, StatusBadge, formatUsdt } from '@navrix/ui';
 import { PaginationBar, PdfExportButton } from '../../../../../components/TableControls';
 import {
   computeRemainingDaysDisplay,
+  formatIstDate,
+  formatIstDateTime,
   type AdminInvestmentRow,
   type YieldOverviewResponse,
 } from '../types';
@@ -254,10 +256,10 @@ export function PositionsAndSchedulesTab({
                 <th className={`${styles.stickyTh} py-2.5 pr-3`}>Investment ID</th>
                 <th className={`${styles.stickyTh} py-2.5 pr-3`}>Plan &amp; Terms</th>
                 <th className={`${styles.stickyTh} py-2.5 pr-3 text-right`}>Capital</th>
-                <th className={`${styles.stickyTh} py-2.5 pr-3 text-right`}>Settled Earnings</th>
-                <th className={`${styles.stickyTh} py-2.5 pr-3 text-right`}>Expected Return</th>
-                <th className={`${styles.stickyTh} py-2.5 pr-3`}>Remaining</th>
-                <th className={`${styles.stickyTh} py-2.5 pr-3`}>Status</th>
+                <th className={`${styles.stickyTh} py-2.5 pr-3 text-right`}>Credited / Daily</th>
+                <th className={`${styles.stickyTh} py-2.5 pr-3 text-right`}>Scheduled / Rem.</th>
+                <th className={`${styles.stickyTh} py-2.5 pr-3`}>Next Credit &amp; Maturity</th>
+                <th className={`${styles.stickyTh} py-2.5 pr-3`}>Schedule Status</th>
                 <th className={`${styles.stickyTh} py-2.5 text-right`}>Actions</th>
               </tr>
             </thead>
@@ -293,6 +295,20 @@ export function PositionsAndSchedulesTab({
                     inv.termsSnapshot?.durationDays ?? inv.plan?.durationDays ?? 30;
                   const rate = Number(inv.totalReturnRate || inv.interestRate || 0);
                   const rem = computeRemainingDaysDisplay(inv);
+                  const remainingScheduledAmt = Math.max(0, expected - settled);
+                  const schedList = inv.dailySchedules || [];
+                  const creditedCnt = schedList.filter((s) => s.status === 'SETTLED').length;
+                  const pendingCnt = schedList.filter((s) => s.status === 'PENDING').length;
+                  const failedCnt = schedList.filter((s) => s.status === 'FAILED').length;
+                  const nextPendingSched = schedList.find(
+                    (s) => s.status === 'PENDING' || s.status === 'FAILED',
+                  );
+                  const dailyYieldAmt = nextPendingSched
+                    ? Number(nextPendingSched.scheduledAmount || 0)
+                    : schedList.length > 0
+                      ? expected / schedList.length
+                      : 0;
+                  const nextCreditIso = nextPendingSched?.scheduledDate || inv.nextYieldAt || null;
                   const eligibleForAdjust = inv.status === 'ACTIVE' || inv.status === 'MATURED';
 
                   return (
@@ -304,34 +320,67 @@ export function PositionsAndSchedulesTab({
                         </div>
                       </td>
                       <td className="py-2.5 pr-3 font-mono font-bold text-amber-300 whitespace-nowrap">
-                        {inv.investmentUid}
+                        <div>{inv.investmentUid}</div>
+                        <div className="text-[10px] font-normal text-slate-400">
+                          Act: {formatIstDate(inv.startDate)}
+                        </div>
                       </td>
                       <td className="py-2.5 pr-3">
                         <div className="font-semibold text-slate-200">{planName}</div>
                         <div className="font-mono text-[11px] text-slate-400">
-                          {rate.toFixed(2)}% / {durationDays}d · Day {inv.lastYieldDay ?? 0}/
-                          {durationDays}
+                          {rate.toFixed(2)}% / {durationDays} cal. days · Mon–Fri
                         </div>
                       </td>
                       <td className="py-2.5 pr-3 text-right font-mono font-semibold text-slate-100 whitespace-nowrap tabular-nums">
                         {formatUsdt(inv.principalAmount)} USDT
                       </td>
-                      <td
-                        className={`py-2.5 pr-3 text-right font-mono font-bold whitespace-nowrap tabular-nums ${
-                          settled < 0 ? 'text-rose-400' : 'text-emerald-400'
-                        }`}
-                      >
-                        {settled >= 0 ? '+' : ''}
-                        {formatUsdt(settled)} USDT
+                      <td className="py-2.5 pr-3 text-right font-mono whitespace-nowrap tabular-nums">
+                        <div
+                          className={`font-bold ${
+                            settled < 0 ? 'text-rose-400' : 'text-emerald-400'
+                          }`}
+                        >
+                          {settled >= 0 ? '+' : ''}
+                          {formatUsdt(settled)} USDT
+                        </div>
+                        <div className="text-[10px] text-slate-400">
+                          Daily: {formatUsdt(dailyYieldAmt)} USDT
+                        </div>
                       </td>
-                      <td className="py-2.5 pr-3 text-right font-mono text-slate-300 whitespace-nowrap tabular-nums">
-                        {formatUsdt(expected)} USDT
+                      <td className="py-2.5 pr-3 text-right font-mono whitespace-nowrap tabular-nums">
+                        <div className="font-semibold text-slate-200">
+                          {formatUsdt(expected)} USDT
+                        </div>
+                        <div className="text-[10px] text-sky-300">
+                          Rem: {formatUsdt(remainingScheduledAmt)} USDT
+                        </div>
                       </td>
-                      <td className={`py-2.5 pr-3 whitespace-nowrap ${rem.toneClass}`}>
-                        {rem.label}
+                      <td className="py-2.5 pr-3 whitespace-nowrap">
+                        <div className="font-mono text-[11px] text-amber-300">
+                          {nextCreditIso ? formatIstDateTime(nextCreditIso) : 'No Pending'}
+                        </div>
+                        <div className="text-[10px] text-slate-400">
+                          Mat: {formatIstDate(inv.maturityDate)} ·{' '}
+                          <span className={rem.toneClass}>{rem.label}</span>
+                        </div>
                       </td>
-                      <td className="py-2.5 pr-3">
-                        <StatusBadge status={inv.status} />
+                      <td className="py-2.5 pr-3 whitespace-nowrap">
+                        <div className="flex items-center gap-1.5">
+                          <StatusBadge status={inv.status} />
+                        </div>
+                        {schedList.length > 0 ? (
+                          <div className="mt-1 flex items-center gap-1 text-[10px] font-mono">
+                            <span className="text-emerald-400">{creditedCnt} Credited</span>
+                            <span className="opacity-30">·</span>
+                            <span className="text-amber-300">{pendingCnt} Pending</span>
+                            {failedCnt > 0 ? (
+                              <>
+                                <span className="opacity-30">·</span>
+                                <span className="text-rose-400">{failedCnt} Failed</span>
+                              </>
+                            ) : null}
+                          </div>
+                        ) : null}
                       </td>
                       <td className="py-2.5 text-right whitespace-nowrap">
                         <div className="inline-flex items-center gap-1.5">
@@ -342,7 +391,7 @@ export function PositionsAndSchedulesTab({
                             onClick={() => onOpenSchedule(inv.investmentUid)}
                           >
                             <Eye className="h-3 w-3" />
-                            Schedule
+                            View Schedule
                           </Button>
                           {eligibleForAdjust ? (
                             <Button
@@ -421,7 +470,7 @@ export function PositionsAndSchedulesTab({
                         size="sm"
                         onClick={() => onOpenSchedule(inv.investmentUid)}
                       >
-                        Schedule
+                        View Schedule
                       </Button>
                       {eligibleForAdjust ? (
                         <Button

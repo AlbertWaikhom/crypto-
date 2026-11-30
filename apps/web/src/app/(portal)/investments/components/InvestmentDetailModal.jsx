@@ -16,7 +16,14 @@ import {
 import { Button, formatUsdt, StatusBadge } from '@navrix/ui';
 import { apiRequest } from '../../../../lib/api';
 import { useUiStore } from '../../../../store/ui-store';
-import { computeInvestmentProgress } from './InvestmentPositionsGrid';
+import {
+  computeInvestmentProgress,
+  extractScheduleMeta,
+  formatIstDate,
+  formatIstDateTime,
+  formatPortalYieldEntryLabel,
+  formatScheduleStatusPill,
+} from './InvestmentPositionsGrid';
 
 export async function downloadStatementPdf(uid) {
   let token = useUiStore.getState().accessToken;
@@ -70,6 +77,13 @@ export function InvestmentDetailModal({ investment, onClose }) {
     staleTime: 10_000,
   });
 
+  const { data: scheduleView } = useQuery({
+    queryKey: ['investment-schedule-view', uid],
+    queryFn: () => apiRequest(`/investments/${encodeURIComponent(uid)}/schedule`),
+    enabled: Boolean(uid),
+    staleTime: 10_000,
+  });
+
   React.useEffect(() => {
     if (!investment) return;
     const onKey = (e) => {
@@ -82,17 +96,27 @@ export function InvestmentDetailModal({ investment, onClose }) {
   if (!investment) return null;
 
   const inv = detail || investment;
-  const { pct, daysLeft, durationDays } = computeInvestmentProgress(inv);
-  const planName = inv.plan?.name || inv.termsSnapshot?.name || 'Investment Plan';
-  const returnRate = Number(inv.totalReturnRate || inv.interestRate || 0);
-  const settled = Number(inv.accruedYieldNet ?? inv.interestAmount ?? 0);
-  const expected = Number(
-    inv.expectedTotalReturn && Number(inv.expectedTotalReturn) > 0
-      ? inv.expectedTotalReturn
-      : (Number(inv.principalAmount || 0) * returnRate) / 100,
+  const ov = scheduleView?.overview || null;
+  const { pct, daysLeft, elapsedDays, durationDays } = computeInvestmentProgress(inv);
+  const planName = ov?.planName || inv.plan?.name || inv.termsSnapshot?.name || 'Investment Plan';
+  const returnRate = Number(ov?.totalReturnRate || inv.totalReturnRate || inv.interestRate || 0);
+  const settled = Number(
+    ov?.actualSettledEarnings ?? inv.accruedYieldNet ?? inv.interestAmount ?? 0,
   );
-  const pendingScheduled = Math.max(0, expected - settled);
-  const schedules = inv.dailySchedules || [];
+  const expected = Number(
+    ov?.expectedTotalReturn ??
+      (inv.expectedTotalReturn && Number(inv.expectedTotalReturn) > 0
+        ? inv.expectedTotalReturn
+        : (Number(inv.principalAmount || 0) * returnRate) / 100),
+  );
+  const pendingScheduled = Number(
+    ov?.remainingScheduledEarnings ?? Math.max(0, expected - settled),
+  );
+  const schedMeta = extractScheduleMeta(inv, expected);
+  const completeTimeline = scheduleView?.completeSchedule || [];
+  const rawSchedules = inv.dailySchedules || [];
+  const dailyYieldNum = Number(ov?.dailyYieldAmount ?? schedMeta.dailyYield ?? 0);
+  const nextCreditAt = ov?.nextScheduledAt || schedMeta.nextCreditAt;
   const transactions = inv.transactions || [];
 
   const handleDownloadStatement = async () => {
@@ -162,9 +186,12 @@ export function InvestmentDetailModal({ investment, onClose }) {
         {/* Summary Metrics */}
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
           <div className="rounded-xl border border-white/[0.07] bg-[#07080b] p-3">
-            <div className="text-[10px] uppercase text-slate-400">Invested Capital</div>
+            <div className="text-[10px] uppercase text-slate-400">Invested Amount</div>
             <div className="mt-1 font-mono text-sm font-bold text-slate-100">
               {formatUsdt(inv.principalAmount)} USDT
+            </div>
+            <div className="mt-0.5 text-[10px] text-sky-300 font-mono">
+              Daily Yield: {formatUsdt(dailyYieldNum)} USDT
             </div>
             <div className="mt-0.5 flex items-center gap-1 text-[10px] text-slate-400">
               {inv.status === 'COMPLETED' ? (
@@ -175,92 +202,175 @@ export function InvestmentDetailModal({ investment, onClose }) {
               ) : (
                 <>
                   <Lock className="h-3 w-3 text-amber-400" />
-                  <span>Locked {daysLeft}d</span>
+                  <span>Activated {formatIstDate(inv.startDate)}</span>
                 </>
               )}
             </div>
           </div>
 
           <div className="rounded-xl border border-white/[0.07] bg-[#07080b] p-3">
-            <div className="text-[10px] uppercase text-slate-400">Credited Earnings</div>
+            <div className="text-[10px] uppercase text-slate-400">Total Credited Return</div>
             <div className="mt-1 font-mono text-sm font-extrabold text-emerald-400">
               {settled >= 0 ? '+' : ''}
               {formatUsdt(settled)} USDT
             </div>
-            <div className="mt-0.5 text-[10px] text-slate-500">Settled to ledger</div>
+            <div className="mt-0.5 text-[10px] text-slate-400">
+              Total Scheduled: {formatUsdt(expected)} USDT
+            </div>
+            {ov ? (
+              <div className="mt-0.5 text-[10px] text-slate-500">
+                Manual {formatUsdt(ov.manualCreditedTotal || 0)} · Recon{' '}
+                {formatUsdt(ov.reconciliationCreditedTotal || 0)} · Auto{' '}
+                {formatUsdt(ov.automatedCreditedTotal || 0)}
+              </div>
+            ) : null}
           </div>
 
           <div className="rounded-xl border border-white/[0.07] bg-[#07080b] p-3">
-            <div className="text-[10px] uppercase text-slate-400">Pending Scheduled</div>
+            <div className="text-[10px] uppercase text-slate-400">Remaining Scheduled</div>
             <div className="mt-1 font-mono text-sm font-bold text-amber-300">
               {formatUsdt(inv.status === 'COMPLETED' ? 0 : pendingScheduled)} USDT
             </div>
-            <div className="mt-0.5 text-[10px] text-slate-500">Scheduled · Not yet settled</div>
+            <div className="mt-0.5 text-[10px] text-slate-400">
+              Credited: {ov?.completedEligibleDays ?? schedMeta.credited} · Pending:{' '}
+              {ov?.remainingEligibleDays ?? schedMeta.pending} · Failed:{' '}
+              {ov?.failedScheduleCount ?? schedMeta.failed}
+            </div>
           </div>
 
           <div className="rounded-xl border border-white/[0.07] bg-[#07080b] p-3">
-            <div className="text-[10px] uppercase text-slate-400">Term &amp; Maturity</div>
-            <div className="mt-1 flex items-center gap-1 font-semibold text-slate-200">
-              <Calendar className="h-3 w-3 text-amber-400" />
-              <span>{new Date(inv.maturityDate).toLocaleDateString()}</span>
+            <div className="text-[10px] uppercase text-slate-400">Next Credit &amp; Maturity</div>
+            <div className="mt-1 flex items-center gap-1 font-semibold text-amber-300 text-[11px]">
+              <Calendar className="h-3 w-3 shrink-0" />
+              <span>{nextCreditAt ? formatIstDateTime(nextCreditAt) : 'Completed'}</span>
             </div>
-            <div className="mt-0.5 text-[10px] text-slate-500">
-              Elapsed: {pct}% ({durationDays}d lock)
+            <div className="mt-0.5 text-[10px] text-slate-400">
+              Maturity: {formatIstDate(inv.maturityDate)} ({ov?.elapsedCalendarDays ?? elapsedDays}/
+              {ov?.totalCalendarDays ?? durationDays} cal. days · {daysLeft}d left)
             </div>
           </div>
         </div>
 
-        {/* Daily Yield Schedule */}
+        {/* Complete Yield Schedule (No truncation, includes Weekend – No Credit rows) */}
         <div>
-          <h4 className="mb-2 flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-slate-300">
-            <TrendingUp className="h-3.5 w-3.5 text-amber-400" />
-            <span>Daily Yield Distribution Schedule ({schedules.length} days)</span>
+          <h4 className="mb-2 flex items-center justify-between gap-1.5 text-xs font-bold uppercase tracking-wider text-slate-300">
+            <span className="flex items-center gap-1.5">
+              <TrendingUp className="h-3.5 w-3.5 text-amber-400" />
+              <span>
+                Complete Yield Distribution Schedule (
+                {completeTimeline.length > 0 ? completeTimeline.length : rawSchedules.length} days ·
+                12:00 PM IST Mon–Fri)
+              </span>
+            </span>
           </h4>
-          {schedules.length === 0 ? (
+          {completeTimeline.length === 0 && rawSchedules.length === 0 ? (
             <div className="rounded-xl border border-white/[0.07] bg-[#07080b] p-4 text-xs text-slate-400">
-              No scheduled daily allocations recorded for this investment.
+              No scheduled daily allocations recorded for this investment yet.
             </div>
           ) : (
-            <div className="max-h-56 overflow-y-auto rounded-xl border border-white/[0.08] bg-[#07080b]">
+            <div className="max-h-72 overflow-y-auto rounded-xl border border-white/[0.08] bg-[#07080b]">
               <table className="w-full text-left text-xs">
                 <thead className="sticky top-0 bg-[#0e1118] border-b border-white/[0.08] text-[10px] uppercase text-slate-400">
                   <tr>
                     <th className="px-3 py-2">Day</th>
-                    <th className="px-3 py-2">Date</th>
-                    <th className="px-3 py-2">Type</th>
+                    <th className="px-3 py-2">Date &amp; Time (IST)</th>
+                    <th className="px-3 py-2">Credit Label</th>
                     <th className="px-3 py-2 text-right">Amount</th>
                     <th className="px-3 py-2">Status</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {schedules.slice(0, 30).map((s) => {
-                    const amt = Number(s.scheduledAmount || 0);
-                    return (
-                      <tr
-                        key={s.id || s.dayNumber}
-                        className="border-b border-white/[0.05] last:border-none"
-                      >
-                        <td className="px-3 py-2 font-mono font-bold text-amber-300">
-                          D{s.dayNumber}
-                        </td>
-                        <td className="px-3 py-2 text-slate-300">
-                          {new Date(s.scheduledDate).toLocaleDateString()}
-                        </td>
-                        <td className="px-3 py-2 text-slate-400">{s.entryType}</td>
-                        <td
-                          className={`px-3 py-2 text-right font-mono font-semibold ${
-                            amt < 0 ? 'text-rose-400' : 'text-emerald-400'
-                          }`}
-                        >
-                          {amt >= 0 ? '+' : ''}
-                          {formatUsdt(amt)} USDT
-                        </td>
-                        <td className="px-3 py-2">
-                          <StatusBadge status={s.status} />
-                        </td>
-                      </tr>
-                    );
-                  })}
+                  {completeTimeline.length > 0
+                    ? completeTimeline.map((row) => {
+                        const isWknd = row.status === 'SKIPPED_WEEKEND';
+                        const pill = formatScheduleStatusPill(row.status);
+                        const amt =
+                          row.status === 'CREDITED' || row.status === 'ADJUSTED'
+                            ? Number(row.actualCreditedAmount || 0)
+                            : Number(row.scheduledYieldAmount || 0);
+                        return (
+                          <tr
+                            key={row.rowKey}
+                            className={`border-b border-white/[0.05] last:border-none ${
+                              isWknd ? 'bg-white/[0.015] text-slate-500' : ''
+                            }`}
+                          >
+                            <td className="px-3 py-2 font-mono font-bold text-amber-300">
+                              {row.calendarDayNumber ? `D${row.calendarDayNumber}` : '—'}
+                              {row.eligibleDayNumber ? (
+                                <span className="ml-1 text-[10px] opacity-60">
+                                  (E{row.eligibleDayNumber})
+                                </span>
+                              ) : null}
+                            </td>
+                            <td className="px-3 py-2 whitespace-nowrap">
+                              {isWknd
+                                ? `${formatIstDate(row.scheduledDate)} (${row.dayOfWeek.slice(0, 3)})`
+                                : formatIstDateTime(row.scheduledDate)}
+                            </td>
+                            <td className="px-3 py-2">
+                              {isWknd
+                                ? 'Weekend – No Credit'
+                                : row.notes || formatPortalYieldEntryLabel(row.entryType)}
+                            </td>
+                            <td
+                              className={`px-3 py-2 text-right font-mono font-semibold whitespace-nowrap ${
+                                isWknd
+                                  ? 'text-slate-500'
+                                  : amt < 0
+                                    ? 'text-rose-400'
+                                    : 'text-emerald-400'
+                              }`}
+                            >
+                              {isWknd
+                                ? '0.00 USDT'
+                                : `${amt >= 0 ? '+' : ''}${formatUsdt(amt)} USDT`}
+                            </td>
+                            <td className="px-3 py-2 whitespace-nowrap">
+                              <span
+                                className={`inline-flex rounded-full border px-2 py-0.5 text-[10px] font-bold ${pill.cls}`}
+                              >
+                                {pill.label}
+                              </span>
+                            </td>
+                          </tr>
+                        );
+                      })
+                    : rawSchedules.map((s) => {
+                        const amt = Number(s.scheduledAmount || 0);
+                        const pill = formatScheduleStatusPill(s.status);
+                        return (
+                          <tr
+                            key={s.id || s.dayNumber}
+                            className="border-b border-white/[0.05] last:border-none"
+                          >
+                            <td className="px-3 py-2 font-mono font-bold text-amber-300">
+                              D{s.dayNumber}
+                            </td>
+                            <td className="px-3 py-2 whitespace-nowrap text-slate-300">
+                              {formatIstDateTime(s.scheduledDate)}
+                            </td>
+                            <td className="px-3 py-2 text-slate-300">
+                              {formatPortalYieldEntryLabel(s.entryType)}
+                            </td>
+                            <td
+                              className={`px-3 py-2 text-right font-mono font-semibold ${
+                                amt < 0 ? 'text-rose-400' : 'text-emerald-400'
+                              }`}
+                            >
+                              {amt >= 0 ? '+' : ''}
+                              {formatUsdt(amt)} USDT
+                            </td>
+                            <td className="px-3 py-2">
+                              <span
+                                className={`inline-flex rounded-full border px-2 py-0.5 text-[10px] font-bold ${pill.cls}`}
+                              >
+                                {pill.label}
+                              </span>
+                            </td>
+                          </tr>
+                        );
+                      })}
                 </tbody>
               </table>
             </div>
