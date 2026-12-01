@@ -7367,7 +7367,9 @@ router.get(
       defaultSortBy: 'createdAt',
       allowedSortFields: ['createdAt', 'name', 'email', 'status'],
     });
-    const where: Prisma.UserWhereInput = {};
+    const where: Prisma.UserWhereInput = {
+      role: UserRole.USER,
+    };
     if (pq.status && Object.values(UserStatus).includes(pq.status as UserStatus)) {
       where.status = pq.status as UserStatus;
     }

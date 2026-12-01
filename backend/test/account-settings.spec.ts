@@ -2,6 +2,8 @@ import * as fsPromises from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
 import { afterAll, describe, expect, it } from 'vitest';
+import { UserRole as PrismaUserRole } from '@navrix/database';
+import { AdminService } from '../src/admin/admin.service';
 import {
   checkPasswordChangeRateLimit,
   clearPasswordChangeRateLimitForTests,
@@ -97,5 +99,38 @@ describe('NAVRIX Account Settings, Avatar & Password Security Helpers', () => {
 
     const badTz = normalizePreferencesInput({ timezone: 'Mars/Olympus_Mons' });
     expect(badTz.ok).toBe(false);
+  });
+
+  it('excludes ADMIN and MASTER_ADMIN accounts from Customer listing (onlyAdmins=false)', async () => {
+    const capturedWheres: unknown[] = [];
+    const mockPrisma = {
+      user: {
+        count: async ({ where }: any) => {
+          capturedWheres.push(where);
+          return 0;
+        },
+        findMany: async ({ where }: any) => {
+          capturedWheres.push(where);
+          return [];
+        },
+      },
+    };
+    const svc = new AdminService(
+      mockPrisma as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+    );
+
+    await svc.listUsers(false, { paginated: '1', q: 'masteradmin' });
+    expect(capturedWheres[0]).toMatchObject({ role: PrismaUserRole.USER });
+
+    await svc.listUsers(true, {});
+    expect(capturedWheres[2]).toMatchObject({
+      role: { in: [PrismaUserRole.ADMIN, PrismaUserRole.SUPER_ADMIN, PrismaUserRole.MASTER_ADMIN] },
+    });
   });
 });

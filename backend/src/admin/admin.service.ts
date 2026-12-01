@@ -249,7 +249,9 @@ export class AdminService {
             in: [PrismaUserRole.ADMIN, PrismaUserRole.SUPER_ADMIN, PrismaUserRole.MASTER_ADMIN],
           },
         }
-      : {};
+      : {
+          role: PrismaUserRole.USER,
+        };
 
     if (pq.status && Object.values(PrismaUserStatus).includes(pq.status as PrismaUserStatus)) {
       where.status = pq.status as PrismaUserStatus;
