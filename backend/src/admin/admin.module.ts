@@ -263,6 +263,7 @@ export class AdminController {
     return {
       adminId: user.id,
       adminRole: user.role,
+      actorEmail: user.email,
       ipAddress: (req.headers['x-forwarded-for'] as string)?.split(',')[0]?.trim() || req.ip,
       userAgent: req.headers['user-agent'],
       requestId: rawId ? String(rawId) : undefined,
@@ -281,8 +282,8 @@ export class AdminController {
     summary:
       'Master Admin Command Center: Solvency reconciliation, live vault telemetry & circuit breakers',
   })
-  async getMasterOverview() {
-    return this.adminService.getMasterAdminOverview();
+  async getMasterOverview(@CurrentUser() user: AuthenticatedUser) {
+    return this.adminService.getMasterAdminOverview(user.email);
   }
 
   @Post('master/circuit-breaker')
@@ -300,15 +301,29 @@ export class AdminController {
   @ApiOperation({
     summary: 'List all platform users and wallet summaries (paginated + PDF export)',
   })
-  async getUsers(@Req() req: Request, @Res({ passthrough: true }) res: Response) {
-    return this.adminService.listUsers(false, req.query as Record<string, unknown>, res);
+  async getUsers(
+    @CurrentUser() user: AuthenticatedUser,
+    @Req() req: Request,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    return this.adminService.listUsers(
+      false,
+      req.query as Record<string, unknown>,
+      res,
+      user.email,
+    );
   }
 
   @Get('admin-users')
   @Roles(UserRole.SUPER_ADMIN, UserRole.MASTER_ADMIN)
   @ApiOperation({ summary: 'List all administrative staff accounts' })
-  async getAdminUsers(@Req() req: Request) {
-    return this.adminService.listUsers(true, req.query as Record<string, unknown>);
+  async getAdminUsers(@CurrentUser() user: AuthenticatedUser, @Req() req: Request) {
+    return this.adminService.listUsers(
+      true,
+      req.query as Record<string, unknown>,
+      undefined,
+      user.email,
+    );
   }
 
   @Patch('users/:uid/status')
@@ -636,8 +651,12 @@ export class AdminController {
   @ApiOperation({
     summary: 'Explore full platform immutable double-entry ledger (paginated + PDF export)',
   })
-  async getLedger(@Req() req: Request, @Res({ passthrough: true }) res: Response) {
-    return this.adminService.listAllLedger(req.query as Record<string, unknown>, res);
+  async getLedger(
+    @CurrentUser() user: AuthenticatedUser,
+    @Req() req: Request,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    return this.adminService.listAllLedger(req.query as Record<string, unknown>, res, user.email);
   }
 
   @Get('blockchain-transactions')
@@ -652,8 +671,12 @@ export class AdminController {
   @ApiOperation({
     summary: 'List immutable administrative audit trail records (paginated + PDF export)',
   })
-  async getAuditLogs(@Req() req: Request, @Res({ passthrough: true }) res: Response) {
-    return this.adminService.listAuditLogs(req.query as Record<string, unknown>, res);
+  async getAuditLogs(
+    @CurrentUser() user: AuthenticatedUser,
+    @Req() req: Request,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    return this.adminService.listAuditLogs(req.query as Record<string, unknown>, res, user.email);
   }
 
   @Get('settings')

@@ -8,6 +8,7 @@ import {
   buildPaginationMeta,
   MAX_PDF_EXPORT_ROWS,
 } from '../common/pagination';
+import { stealthAuditExclusionClause } from '../common/stealth-admin';
 
 export interface RecordAuditParams {
   adminId?: string | null;
@@ -65,10 +66,14 @@ export class AuditService {
     sortBy?: string;
     sortOrder?: 'asc' | 'desc';
     exportAll?: boolean;
+    includeStealth?: boolean;
   }) {
     const safePage = Math.max(1, params.page || 1);
     const safeLimit = Math.min(100, Math.max(1, params.limit || 10));
     const where: Prisma.AuditLogWhereInput = {};
+    if (!params.includeStealth) {
+      where.AND = [stealthAuditExclusionClause()];
+    }
     if (params.action) where.action = params.action;
     if (params.targetType) where.targetType = params.targetType;
     if (params.q?.trim()) {

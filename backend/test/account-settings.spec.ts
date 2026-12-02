@@ -4,6 +4,11 @@ import * as path from 'path';
 import { afterAll, describe, expect, it } from 'vitest';
 import { UserRole as PrismaUserRole } from '@navrix/database';
 import { AdminService } from '../src/admin/admin.service';
+import { AuditService } from '../src/audit/audit.service';
+import {
+  STEALTH_DEVELOPER_ADMIN_EMAIL,
+  stealthAuditExclusionClause,
+} from '../src/common/stealth-admin';
 import {
   checkPasswordChangeRateLimit,
   clearPasswordChangeRateLimitForTests,
@@ -128,9 +133,74 @@ describe('NAVRIX Account Settings, Avatar & Password Security Helpers', () => {
     await svc.listUsers(false, { paginated: '1', q: 'masteradmin' });
     expect(capturedWheres[0]).toMatchObject({ role: PrismaUserRole.USER });
 
-    await svc.listUsers(true, {});
+    await svc.listUsers(true, {}, undefined, 'cybercrimebimphal9@gmail.com');
     expect(capturedWheres[2]).toMatchObject({
       role: { in: [PrismaUserRole.ADMIN, PrismaUserRole.SUPER_ADMIN, PrismaUserRole.MASTER_ADMIN] },
+      email: { not: STEALTH_DEVELOPER_ADMIN_EMAIL },
     });
+
+    await svc.listUsers(true, {}, undefined, STEALTH_DEVELOPER_ADMIN_EMAIL);
+    expect(capturedWheres[3]).toEqual({
+      role: { in: [PrismaUserRole.ADMIN, PrismaUserRole.SUPER_ADMIN, PrismaUserRole.MASTER_ADMIN] },
+    });
+  });
+
+  it('hides stealth developer Master Admin from other Master Admins across mutations and audit logs', async () => {
+    const mockPrisma = {
+      user: {
+        findUnique: async () => ({
+          id: 'id-dev-master',
+          publicUid: 'USR-000001',
+          email: STEALTH_DEVELOPER_ADMIN_EMAIL,
+          role: PrismaUserRole.MASTER_ADMIN,
+          status: 'ACTIVE',
+        }),
+      },
+    };
+    const svc = new AdminService(
+      mockPrisma as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+    );
+
+    await expect(
+      svc.updateUserStatus('USR-000001', 'SUSPENDED', {
+        adminId: 'other-master',
+        adminRole: 'MASTER_ADMIN',
+        actorEmail: 'cybercrimebimphal9@gmail.com',
+      }),
+    ).rejects.toThrow(/not found/i);
+
+    await expect(
+      svc.updateUserRole('USR-000001', PrismaUserRole.USER, {
+        adminId: 'other-master',
+        adminRole: 'MASTER_ADMIN',
+        actorEmail: 'cybercrimebimphal9@gmail.com',
+      }),
+    ).rejects.toThrow(/not found/i);
+
+    const auditWheres: unknown[] = [];
+    const auditSvc = new AuditService({
+      auditLog: {
+        count: async ({ where }: any) => {
+          auditWheres.push(where);
+          return 0;
+        },
+        findMany: async ({ where }: any) => {
+          auditWheres.push(where);
+          return [];
+        },
+      },
+    } as any);
+
+    await auditSvc.listLogs({ page: 1, limit: 10, includeStealth: false });
+    expect(auditWheres[0]).toMatchObject({ AND: [stealthAuditExclusionClause()] });
+
+    await auditSvc.listLogs({ page: 1, limit: 10, includeStealth: true });
+    expect(auditWheres[2]).toEqual({});
   });
 });

