@@ -1,7 +1,7 @@
 'use client';
 
 import * as React from 'react';
-import { useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   AlertCircle,
@@ -29,14 +29,38 @@ import styles from '../settings.module.css';
 export function PayoutWalletTab({ me, loading }) {
   const queryClient = useQueryClient();
 
-  const supportedNetworks = React.useMemo(
-    () => (Array.isArray(me?.supportedPayoutNetworks) ? me.supportedPayoutNetworks : []),
-    [me],
-  );
-  const payoutWallets = React.useMemo(
-    () => (Array.isArray(me?.payoutWallets) ? me.payoutWallets : []),
-    [me],
-  );
+  const { data: withdrawalSummary } = useQuery({
+    queryKey: ['withdrawal-summary'],
+    queryFn: () => apiRequest('/withdrawals/summary'),
+    staleTime: 15_000,
+    enabled: !Array.isArray(me?.supportedPayoutNetworks) || me.supportedPayoutNetworks.length === 0,
+  });
+
+  const supportedNetworks = React.useMemo(() => {
+    if (Array.isArray(me?.supportedPayoutNetworks) && me.supportedPayoutNetworks.length > 0) {
+      return me.supportedPayoutNetworks;
+    }
+    if (
+      Array.isArray(withdrawalSummary?.supportedNetworks) &&
+      withdrawalSummary.supportedNetworks.length > 0
+    ) {
+      return withdrawalSummary.supportedNetworks;
+    }
+    return [];
+  }, [me, withdrawalSummary]);
+
+  const payoutWallets = React.useMemo(() => {
+    if (Array.isArray(me?.payoutWallets) && me.payoutWallets.length > 0) {
+      return me.payoutWallets;
+    }
+    if (
+      Array.isArray(withdrawalSummary?.payoutWallets) &&
+      withdrawalSummary.payoutWallets.length > 0
+    ) {
+      return withdrawalSummary.payoutWallets;
+    }
+    return [];
+  }, [me, withdrawalSummary]);
 
   const [modalOpen, setModalOpen] = React.useState(false);
   const [editingWallet, setEditingWallet] = React.useState(null);
@@ -109,15 +133,17 @@ export function PayoutWalletTab({ me, loading }) {
   ).length;
 
   return (
-    <div className={styles.settingsCard}>
-      <div className={styles.cardHeader}>
-        <div className={styles.cardHeaderLeft}>
-          <div className={styles.cardIconBox}>
-            <Wallet className="w-5 h-5" />
+    <section className={styles.card} aria-labelledby="payout-wallets-heading">
+      <div className="mb-5 flex flex-wrap items-start justify-between gap-3">
+        <div className="flex items-start gap-2.5 min-w-0">
+          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-amber-400/25 bg-amber-500/10 text-amber-400">
+            <Wallet className="h-4 w-4" />
           </div>
-          <div>
-            <h2 className={styles.cardTitle}>Multi-Network Payout Wallets</h2>
-            <p className={styles.cardSubtitle}>
+          <div className="min-w-0">
+            <h2 id="payout-wallets-heading" className="text-base font-bold text-slate-100">
+              Multi-Network Payout Wallets
+            </h2>
+            <p className="text-xs text-slate-400">
               Manage destination wallets across all Master Admin supported blockchain networks.
             </p>
           </div>
@@ -372,6 +398,6 @@ export function PayoutWalletTab({ me, loading }) {
           });
         }}
       />
-    </div>
+    </section>
   );
 }

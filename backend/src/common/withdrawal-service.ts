@@ -749,12 +749,43 @@ export async function listUserPayoutWalletsNormalized(
   prisma: PrismaClient | Prisma.TransactionClient,
   userId: string,
 ) {
-  const [rows, user] = await Promise.all([
-    prisma.userPayoutWallet.findMany({
-      where: { userId },
-      orderBy: [{ isDefault: 'desc' }, { createdAt: 'asc' }],
-    }),
-    prisma.user.findUnique({
+  let rows: Array<{
+    id: string;
+    userId: string;
+    label: string | null;
+    asset: string;
+    network: string;
+    walletAddress: string;
+    isDefault: boolean;
+    lockUntil: Date | null;
+    createdAt: Date;
+    updatedAt: Date;
+  }> = [];
+  let user: {
+    payoutWalletAddress: string | null;
+    payoutWalletNetwork: string;
+    payoutWalletUpdatedAt: Date | null;
+    payoutWalletLockUntil: Date | null;
+  } | null = null;
+
+  try {
+    [rows, user] = await Promise.all([
+      prisma.userPayoutWallet.findMany({
+        where: { userId },
+        orderBy: [{ isDefault: 'desc' }, { createdAt: 'asc' }],
+      }),
+      prisma.user.findUnique({
+        where: { id: userId },
+        select: {
+          payoutWalletAddress: true,
+          payoutWalletNetwork: true,
+          payoutWalletUpdatedAt: true,
+          payoutWalletLockUntil: true,
+        },
+      }),
+    ]);
+  } catch {
+    user = await prisma.user.findUnique({
       where: { id: userId },
       select: {
         payoutWalletAddress: true,
@@ -762,8 +793,33 @@ export async function listUserPayoutWalletsNormalized(
         payoutWalletUpdatedAt: true,
         payoutWalletLockUntil: true,
       },
-    }),
-  ]);
+    });
+    if (user?.payoutWalletAddress) {
+      const canonical = normalizeNetworkCode(user.payoutWalletNetwork || 'BNB_SMART_CHAIN');
+      return [
+        {
+          id: `legacy-${userId}`,
+          userId,
+          label: `Primary ${canonical} Wallet`,
+          asset:
+            canonical === 'BTC'
+              ? 'BTC'
+              : canonical === 'ETH'
+                ? 'ETH'
+                : canonical === 'SOL'
+                  ? 'SOL'
+                  : 'USDT',
+          network: canonical,
+          walletAddress: user.payoutWalletAddress,
+          isDefault: true,
+          lockUntil: user.payoutWalletLockUntil,
+          createdAt: user.payoutWalletUpdatedAt || new Date(),
+          updatedAt: user.payoutWalletUpdatedAt || new Date(),
+        },
+      ];
+    }
+    return [];
+  }
 
   if (rows.length === 0 && user?.payoutWalletAddress) {
     const canonical = normalizeNetworkCode(user.payoutWalletNetwork || 'BNB_SMART_CHAIN');
@@ -788,11 +844,27 @@ export async function listUserPayoutWalletsNormalized(
       });
       return [migrated];
     } catch {
-      // Fall back safely if concurrent creation happened
-      return prisma.userPayoutWallet.findMany({
-        where: { userId },
-        orderBy: [{ isDefault: 'desc' }, { createdAt: 'asc' }],
-      });
+      return [
+        {
+          id: `legacy-${userId}`,
+          userId,
+          label: `Primary ${canonical} Wallet`,
+          asset:
+            canonical === 'BTC'
+              ? 'BTC'
+              : canonical === 'ETH'
+                ? 'ETH'
+                : canonical === 'SOL'
+                  ? 'SOL'
+                  : 'USDT',
+          network: canonical,
+          walletAddress: user.payoutWalletAddress,
+          isDefault: true,
+          lockUntil: user.payoutWalletLockUntil,
+          createdAt: user.payoutWalletUpdatedAt || new Date(),
+          updatedAt: user.payoutWalletUpdatedAt || new Date(),
+        },
+      ];
     }
   }
 

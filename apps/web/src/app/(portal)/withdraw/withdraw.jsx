@@ -4,6 +4,8 @@ import * as React from 'react';
 import { useSearchParams } from 'next/navigation';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { apiRequest, ClientApiError } from '../../../lib/api';
+import { notifyPortfolioUpdated } from '../../../lib/portfolio-events';
+import { buildQueryString, useDebouncedValue } from '../../../components/TableControls';
 import {
   AddEditPayoutWalletModal,
   normalizeNetCodeClient,
@@ -15,6 +17,7 @@ import { WithdrawHistoryCard } from './components/WithdrawHistoryCard';
 import { WithdrawRulesAndBreakdown } from './components/WithdrawRulesAndBreakdown';
 import { WithdrawConfirmModal } from './components/WithdrawConfirmModal';
 import { WithdrawDetailModal } from './components/WithdrawDetailModal';
+import styles from './withdraw.module.css';
 
 const VALID_SOURCES = new Set(['AUTO', 'PROFIT', 'PRINCIPAL']);
 
@@ -33,15 +36,9 @@ export default function WithdrawPage() {
     sourceBucket: '',
     dateFrom: '',
     dateTo: '',
+    sort: 'createdAt:desc',
   });
-  const [debouncedSearch, setDebouncedSearch] = React.useState('');
-
-  React.useEffect(() => {
-    const timer = setTimeout(() => {
-      setDebouncedSearch(historyFilters.search.trim());
-    }, 280);
-    return () => clearTimeout(timer);
-  }, [historyFilters.search]);
+  const debouncedSearch = useDebouncedValue(historyFilters.search, 300);
 
   const [selectedNetworkId, setSelectedNetworkId] = React.useState('');
   const [selectedWalletId, setSelectedWalletId] = React.useState('');
@@ -51,7 +48,7 @@ export default function WithdrawPage() {
   const [pendingDraft, setPendingDraft] = React.useState(null);
   const [createdReceipt, setCreatedReceipt] = React.useState(null);
   const [submitting, setSubmitting] = React.useState(false);
-  const [submitError, setSubmitError] = React.useState(null);
+  const [submitError, setSubmitError] = React.useState('');
   const [detailWithdrawal, setDetailWithdrawal] = React.useState(null);
 
   const { data: summary, isLoading: summaryLoading } = useQuery({
@@ -125,34 +122,52 @@ export default function WithdrawPage() {
     }
   }, [selectedNetwork, payoutWallets, selectedWalletId]);
 
+  const [sortBy, sortOrder] = String(historyFilters.sort || 'createdAt:desc').split(':');
   const historyQueryParams = React.useMemo(
     () => ({
       paginated: 1,
       page: historyFilters.page,
       limit: historyFilters.limit,
-      sort: 'newest',
       q: debouncedSearch || undefined,
       status: historyFilters.status || undefined,
       sourceBucket: historyFilters.sourceBucket || undefined,
       dateFrom: historyFilters.dateFrom || undefined,
       dateTo: historyFilters.dateTo || undefined,
+      sortBy,
+      sortOrder,
     }),
-    [historyFilters, debouncedSearch],
+    [
+      historyFilters.page,
+      historyFilters.limit,
+      debouncedSearch,
+      historyFilters.status,
+      historyFilters.sourceBucket,
+      historyFilters.dateFrom,
+      historyFilters.dateTo,
+      sortBy,
+      sortOrder,
+    ],
   );
 
   const { data: historyResp, isFetching: historyFetching } = useQuery({
-    queryKey: ['withdrawals-history', historyQueryParams],
-    queryFn: () => {
-      const params = new URLSearchParams();
-      Object.entries(historyQueryParams).forEach(([k, v]) => {
-        if (v !== undefined && v !== '') params.set(k, String(v));
-      });
-      return apiRequest(`/withdrawals?${params.toString()}`);
-    },
+    queryKey: ['my-withdrawals', historyQueryParams],
+    queryFn: () => apiRequest(`/withdrawals${buildQueryString(historyQueryParams)}`),
     staleTime: 10_000,
     refetchInterval: 20_000,
     placeholderData: (prev) => prev,
   });
+
+  const withdrawals = Array.isArray(historyResp)
+    ? historyResp
+    : Array.isArray(historyResp?.items)
+      ? historyResp.items
+      : [];
+  const pagination = historyResp?.pagination || {
+    page: historyFilters.page,
+    limit: historyFilters.limit,
+    totalRecords: withdrawals.length,
+    totalPages: 1,
+  };
 
   const handleUpdateFilter = React.useCallback((key, val) => {
     setHistoryFilters((prev) => ({
@@ -163,36 +178,38 @@ export default function WithdrawPage() {
   }, []);
 
   const handleResetFilters = React.useCallback(() => {
-    setHistoryFilters({
+    setHistoryFilters((prev) => ({
       page: 1,
-      limit: 5,
+      limit: prev.limit,
       search: '',
       status: '',
       sourceBucket: '',
       dateFrom: '',
       dateTo: '',
-    });
+      sort: 'createdAt:desc',
+    }));
   }, []);
 
   const handleOpenReview = React.useCallback((draft) => {
-    setSubmitError(null);
+    setSubmitError('');
     setCreatedReceipt(null);
     setPendingDraft(draft);
   }, []);
 
-  const handleConfirmSubmit = async ({ totpCode, securityPassword }) => {
+  const handleConfirmSubmit = async ({ totpCode, securityPassword, idempotencyKey }) => {
     if (!pendingDraft) return;
     setSubmitting(true);
-    setSubmitError(null);
-    const idempotencyKey =
-      typeof crypto !== 'undefined' && crypto.randomUUID
+    setSubmitError('');
+    const resolvedIdemKey =
+      idempotencyKey ||
+      (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
         ? crypto.randomUUID()
-        : `wdr-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+        : `wdr-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`);
 
     try {
       const created = await apiRequest('/withdrawals', {
         method: 'POST',
-        headers: { 'Idempotency-Key': idempotencyKey },
+        headers: { 'Idempotency-Key': resolvedIdemKey },
         body: JSON.stringify({
           amount: pendingDraft.amount,
           sourceBucket: pendingDraft.sourceBucket,
@@ -207,11 +224,14 @@ export default function WithdrawPage() {
       });
 
       setCreatedReceipt(created);
+      notifyPortfolioUpdated('withdrawal');
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['withdrawal-summary'] }),
-        queryClient.invalidateQueries({ queryKey: ['withdrawals-history'] }),
-        queryClient.invalidateQueries({ queryKey: ['portfolio'] }),
-        queryClient.invalidateQueries({ queryKey: ['wallet'] }),
+        queryClient.invalidateQueries({ queryKey: ['my-withdrawals'] }),
+        queryClient.invalidateQueries({ queryKey: ['wallet-overview'] }),
+        queryClient.invalidateQueries({ queryKey: ['portfolio-overview'] }),
+        queryClient.invalidateQueries({ queryKey: ['portfolio-activity'] }),
+        queryClient.invalidateQueries({ queryKey: ['user-ledger'] }),
       ]);
     } catch (err) {
       setSubmitError(
@@ -225,56 +245,53 @@ export default function WithdrawPage() {
   };
 
   return (
-    <div className="space-y-5">
+    <div className={styles.pageWrap}>
       <WithdrawHero summary={summary} selectedNetwork={selectedNetwork} />
 
       <WithdrawSummaryGrid summary={summary} loading={summaryLoading} />
 
-      <div className="grid grid-cols-1 gap-5 lg:grid-cols-12 items-start">
-        <div className="lg:col-span-5">
-          <WithdrawFormCard
-            key={`wdr-form-${initialSource || 'default'}`}
-            summary={summary}
-            loading={summaryLoading}
-            selectedNetwork={selectedNetwork}
-            onSelectNetwork={(net) => setSelectedNetworkId(net.id)}
-            selectedWalletId={selectedWalletId}
-            onSelectWalletId={setSelectedWalletId}
-            onOpenAddWallet={(netId) => {
-              setAddWalletInitialNetId(netId || selectedNetwork?.id || '');
-              setAddWalletOpen(true);
-            }}
-            onReviewSubmit={handleOpenReview}
-          />
-        </div>
+      <div className={styles.mainGrid}>
+        <WithdrawFormCard
+          key={`wdr-form-${initialSource || 'default'}`}
+          summary={summary}
+          loading={summaryLoading}
+          selectedNetwork={selectedNetwork}
+          onSelectNetwork={(net) => setSelectedNetworkId(net.id)}
+          selectedWalletId={selectedWalletId}
+          onSelectWalletId={setSelectedWalletId}
+          onOpenAddWallet={(netId) => {
+            setAddWalletInitialNetId(netId || selectedNetwork?.id || '');
+            setAddWalletOpen(true);
+          }}
+          onReviewSubmit={handleOpenReview}
+        />
 
-        <div className="lg:col-span-7">
-          <WithdrawHistoryCard
-            history={historyResp}
-            totalWithdrawn={summary?.totalWithdrawn ?? '0.00'}
-            filters={historyFilters}
-            onUpdateFilter={handleUpdateFilter}
-            onResetFilters={handleResetFilters}
-            onSelectWithdrawal={(row) => setDetailWithdrawal(row)}
-            loading={historyFetching}
-          />
-        </div>
+        <WithdrawHistoryCard
+          summary={summary}
+          withdrawals={withdrawals}
+          pagination={pagination}
+          loading={historyFetching}
+          filters={historyFilters}
+          queryParams={historyQueryParams}
+          onUpdateFilter={handleUpdateFilter}
+          onResetFilters={handleResetFilters}
+          onSelectWithdrawal={(row) => setDetailWithdrawal(row)}
+        />
       </div>
 
       <WithdrawRulesAndBreakdown summary={summary} selectedNetwork={selectedNetwork} />
 
       <WithdrawConfirmModal
+        open={Boolean(pendingDraft)}
         draft={pendingDraft}
-        twoFactorEnabled={Boolean(summary?.security?.twoFactorEnabled)}
-        hasPassword={summary?.security?.hasPassword !== false}
-        reviewSlaHours={summary?.reviewSlaHours ?? 24}
+        summary={summary}
         submitting={submitting}
         submitError={submitError}
         createdReceipt={createdReceipt}
         onClose={() => {
           setPendingDraft(null);
           setCreatedReceipt(null);
-          setSubmitError(null);
+          setSubmitError('');
         }}
         onConfirm={handleConfirmSubmit}
         onViewCreatedDetails={(created) => {
@@ -284,11 +301,13 @@ export default function WithdrawPage() {
         }}
       />
 
-      <WithdrawDetailModal
-        withdrawal={detailWithdrawal}
-        reviewSlaHours={summary?.reviewSlaHours ?? 24}
-        onClose={() => setDetailWithdrawal(null)}
-      />
+      {detailWithdrawal ? (
+        <WithdrawDetailModal
+          withdrawal={detailWithdrawal}
+          reviewSlaHours={Number(summary?.reviewSlaHours ?? 24)}
+          onClose={() => setDetailWithdrawal(null)}
+        />
+      ) : null}
 
       <AddEditPayoutWalletModal
         open={addWalletOpen}
