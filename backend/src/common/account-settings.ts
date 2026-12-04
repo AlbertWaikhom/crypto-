@@ -5,6 +5,16 @@ import * as path from 'path';
 import { PrismaClient, UserStatus } from '@navrix/database';
 import { passwordPolicySchema } from '@navrix/validation';
 import { getPendingDeletionStatus } from './account-deletion';
+import {
+  formatNetworkLabel,
+  formatNetworkStandardTag,
+  getPlatformConfiguredWallets,
+  listUserPayoutWalletsNormalized,
+  matchPlatformNetworkForWithdrawal,
+  normalizeNetworkCode,
+  parseWithdrawalFeeConfig,
+  resolveWithdrawalNetworksFromWallets,
+} from './withdrawal-service';
 
 export const ALLOWED_LANGUAGES = [
   'en-US',
@@ -389,10 +399,78 @@ export function normalizePreferencesInput(body: Record<string, unknown>) {
 }
 
 export async function buildUnifiedMePayload(prisma: PrismaClient, userId: string) {
-  const user = await prisma.user.findUniqueOrThrow({
-    where: { id: userId },
-    include: { complianceProfile: true },
+  const [user, savedWalletsRaw, platformWalletsRaw, settingRows] = await Promise.all([
+    prisma.user.findUniqueOrThrow({
+      where: { id: userId },
+      include: { complianceProfile: true },
+    }),
+    listUserPayoutWalletsNormalized(prisma, userId),
+    getPlatformConfiguredWallets(prisma),
+    prisma.systemSetting.findMany({
+      where: {
+        key: {
+          in: [
+            'MIN_WITHDRAWAL',
+            'MAX_WITHDRAWAL',
+            'WITHDRAWALS_ENABLED',
+            'MAINTENANCE_MODE',
+            'WITHDRAWAL_FEE_TYPE',
+            'WITHDRAWAL_FEE_VALUE',
+            'WITHDRAWAL_NETWORK_FEE',
+          ],
+        },
+      },
+    }),
+  ]);
+
+  const sMap: Record<string, string> = {};
+  for (const r of settingRows) sMap[r.key] = r.value;
+  const runtimeLimits = {
+    minWithdrawal: Number(sMap.MIN_WITHDRAWAL || process.env.MIN_WITHDRAWAL || 20),
+    maxWithdrawal: Number(sMap.MAX_WITHDRAWAL || process.env.MAX_WITHDRAWAL || 50000),
+    withdrawalsEnabled: (sMap.WITHDRAWALS_ENABLED ?? 'true') === 'true',
+    maintenanceMode: (sMap.MAINTENANCE_MODE ?? 'false') === 'true',
+    ...parseWithdrawalFeeConfig(sMap),
+  };
+  const supportedPayoutNetworks = resolveWithdrawalNetworksFromWallets(
+    platformWalletsRaw,
+    runtimeLimits,
+  );
+  const now = new Date();
+  const payoutWallets = savedWalletsRaw.map((pw) => {
+    const netCode = normalizeNetworkCode(pw.network);
+    const adminNet = matchPlatformNetworkForWithdrawal(supportedPayoutNetworks, netCode, pw.asset);
+    const lockActive = Boolean(pw.lockUntil && pw.lockUntil > now);
+    return {
+      id: pw.id,
+      label: pw.label || `${pw.asset} (${netCode})`,
+      asset: String(pw.asset || 'USDT').toUpperCase(),
+      network: netCode,
+      networkLabel: adminNet?.networkLabel || formatNetworkLabel(netCode),
+      standardLabel: adminNet?.standardLabel || formatNetworkStandardTag(pw.asset, netCode),
+      address: pw.walletAddress,
+      isDefault: pw.isDefault,
+      lockUntil: lockActive ? pw.lockUntil!.toISOString() : null,
+      verified: !lockActive,
+      isNetworkActive: Boolean(adminNet?.isActive),
+      isAvailableForWithdrawal: Boolean(adminNet?.isAvailableForWithdrawal),
+      minWithdrawal: adminNet?.minWithdrawal ?? runtimeLimits.minWithdrawal,
+      maxWithdrawal: adminNet?.maxWithdrawal ?? runtimeLimits.maxWithdrawal,
+      feeConfig: adminNet
+        ? {
+            feeType: adminNet.feeType,
+            feeValue: adminNet.feeValue,
+            networkFee: adminNet.networkFee,
+          }
+        : {
+            feeType: runtimeLimits.withdrawalFeeType,
+            feeValue: runtimeLimits.withdrawalFeeValue,
+            networkFee: runtimeLimits.withdrawalNetworkFee,
+          },
+      updatedAt: pw.updatedAt.toISOString(),
+    };
   });
+  const primary = payoutWallets.find((w) => w.isDefault) || payoutWallets[0] || null;
 
   return {
     uid: user.publicUid,
@@ -414,14 +492,22 @@ export async function buildUnifiedMePayload(prisma: PrismaClient, userId: string
     tutorialCompletedAt: user.tutorialCompletedAt ? user.tutorialCompletedAt.toISOString() : null,
     hasPassword: Boolean(user.passwordHash),
     payoutWallet: {
-      address: user.payoutWalletAddress,
-      network: user.payoutWalletNetwork,
-      updatedAt: user.payoutWalletUpdatedAt ? user.payoutWalletUpdatedAt.toISOString() : null,
+      id: primary?.id || null,
+      address: primary?.address || user.payoutWalletAddress,
+      network: primary?.network || user.payoutWalletNetwork,
+      networkLabel:
+        primary?.networkLabel || formatNetworkLabel(user.payoutWalletNetwork || 'BNB_SMART_CHAIN'),
+      updatedAt:
+        primary?.updatedAt ||
+        (user.payoutWalletUpdatedAt ? user.payoutWalletUpdatedAt.toISOString() : null),
       lockUntil:
-        user.payoutWalletLockUntil && user.payoutWalletLockUntil > new Date()
+        primary?.lockUntil ||
+        (user.payoutWalletLockUntil && user.payoutWalletLockUntil > now
           ? user.payoutWalletLockUntil.toISOString()
-          : null,
+          : null),
     },
+    payoutWallets,
+    supportedPayoutNetworks,
     lastLoginAt: user.lastLoginAt,
     createdAt: user.createdAt,
     compliance: user.complianceProfile

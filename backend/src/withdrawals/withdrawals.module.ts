@@ -49,11 +49,9 @@ import {
   buildWithdrawalSummary,
   buildWithdrawalTimeline,
   checkWithdrawalRateLimit,
-  computeWithdrawalFeeBreakdown,
   formatNetworkLabel,
   formatSourceLabel,
-  normalizeSourceBucket,
-  verifyWithdrawalSecurityChallenge,
+  resolveAndValidateWithdrawalRequest,
 } from '../common/withdrawal-service';
 
 export class CreateWithdrawalDto {
@@ -68,10 +66,25 @@ export class CreateWithdrawalDto {
   @IsString()
   destinationAddress?: string;
 
-  @ApiPropertyOptional({ example: 'BNB_SMART_CHAIN' })
+  @ApiPropertyOptional({ example: 'BEP20' })
   @IsOptional()
   @IsString()
   network?: string;
+
+  @ApiPropertyOptional({ example: 'USDT' })
+  @IsOptional()
+  @IsString()
+  asset?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  payoutWalletId?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  platformWalletId?: string;
 
   @ApiPropertyOptional({ enum: ['PROFIT', 'PRINCIPAL', 'AUTO'], example: 'PROFIT' })
   @IsOptional()
@@ -134,78 +147,37 @@ export class WithdrawalsService {
       );
     }
 
-    const network = String(dto.network || 'BNB_SMART_CHAIN')
-      .trim()
-      .toUpperCase();
-    if (network !== 'BNB_SMART_CHAIN') {
-      throw new AppException(
-        'UNSUPPORTED_NETWORK',
-        'Only BNB Smart Chain (BEP-20) is supported for USDT withdrawals.',
-        HttpStatus.BAD_REQUEST,
-      );
-    }
-
-    const userRecord = await this.prisma.user.findUnique({
-      where: { id: userId },
-      select: {
-        payoutWalletAddress: true,
-        payoutWalletLockUntil: true,
-        twoFactorEnabled: true,
-        twoFactorSecretEnc: true,
-        passwordHash: true,
-      },
-    });
-    const rawDest = dto.destinationAddress || userRecord?.payoutWalletAddress || '';
-    const addrCheck = evmAddressSchema.safeParse(rawDest);
-    if (!addrCheck.success) {
-      throw new AppException(
-        'INVALID_WALLET_ADDRESS',
-        addrCheck.error.issues[0]?.message || 'Enter a valid BEP-20 destination wallet address.',
-        HttpStatus.BAD_REQUEST,
-      );
-    }
-    if (
-      !dto.destinationAddress &&
-      userRecord?.payoutWalletLockUntil &&
-      userRecord.payoutWalletLockUntil > new Date()
-    ) {
-      throw new AppException(
-        'PAYOUT_WALLET_SECURITY_HOLD',
-        'Withdrawals are temporarily locked following a recent wallet update.',
-        HttpStatus.BAD_REQUEST,
-      );
-    }
-
-    const secCheck = await verifyWithdrawalSecurityChallenge({
-      twoFactorEnabled: Boolean(userRecord?.twoFactorEnabled),
-      twoFactorSecretEnc: userRecord?.twoFactorSecretEnc || null,
-      passwordHash: userRecord?.passwordHash || null,
+    const validation = await resolveAndValidateWithdrawalRequest(this.prisma, {
+      userId,
+      amount: dto.amount,
+      network: dto.network,
+      asset: dto.asset,
+      platformWalletId: dto.platformWalletId,
+      payoutWalletId: dto.payoutWalletId,
+      destinationAddress: dto.destinationAddress,
+      sourceBucket: dto.sourceBucket,
       totpCode: dto.totpCode,
       securityPassword: dto.securityPassword,
+      allowUnregisteredDestinationFallback: true,
+      runtime,
     });
-    if (!secCheck.ok) {
-      throw new AppException(secCheck.code, secCheck.message, secCheck.status);
-    }
-
-    const sourceBucket = normalizeSourceBucket(dto.sourceBucket);
-
-    if (dto.amount < runtime.minWithdrawal || dto.amount > runtime.maxWithdrawal) {
+    if (!validation.ok) {
       throw new AppException(
-        'WITHDRAWAL_AMOUNT_OUT_OF_RANGE',
-        `Withdrawal amount must be between ${runtime.minWithdrawal} USDT and ${runtime.maxWithdrawal} USDT.`,
-        HttpStatus.BAD_REQUEST,
+        validation.code,
+        validation.message,
+        validation.status,
+        validation.details,
       );
     }
 
-    const amountDecimal = new Prisma.Decimal(dto.amount.toFixed(8));
-    const feeBreakdown = computeWithdrawalFeeBreakdown(amountDecimal, runtime);
-    if (feeBreakdown.netAmount.lte(0)) {
-      throw new AppException(
-        'WITHDRAWAL_NET_TOO_LOW',
-        `Withdrawal amount must exceed transaction fees (${feeBreakdown.feeAmount.toFixed(2)} USDT).`,
-        HttpStatus.BAD_REQUEST,
-      );
-    }
+    const {
+      matchedNetwork,
+      storageNetwork,
+      destinationAddress,
+      amountDecimal,
+      sourceBucket,
+      feeBreakdown,
+    } = validation;
 
     return this.prisma.$transaction(async (tx) => {
       // Lock wallet row and move available -> locked atomically (preserving profit separation)
@@ -226,9 +198,9 @@ export class WithdrawalsService {
           feeAmount: feeBreakdown.feeAmount,
           networkFee: feeBreakdown.networkFee,
           netAmount: feeBreakdown.netAmount,
-          asset: 'USDT',
-          network: 'BNB_SMART_CHAIN',
-          destinationAddress: addrCheck.data,
+          asset: matchedNetwork.symbol,
+          network: storageNetwork,
+          destinationAddress,
           status: WithdrawalStatus.PENDING_REVIEW,
         },
       });
@@ -240,8 +212,15 @@ export class WithdrawalsService {
           title: 'Withdrawal Request Submitted',
           message: `Your withdrawal request ${withdrawalUid} for ${amountDecimal.toFixed(
             2,
-          )} USDT (Net: ${feeBreakdown.netAmount.toFixed(2)} USDT) has been locked for review.`,
-          metadata: { withdrawalUid, sourceBucket },
+          )} ${matchedNetwork.symbol} on ${matchedNetwork.standardLabel} (Net: ${feeBreakdown.netAmount.toFixed(
+            2,
+          )} ${matchedNetwork.symbol}) has been locked for review.`,
+          metadata: {
+            withdrawalUid,
+            sourceBucket,
+            asset: matchedNetwork.symbol,
+            network: storageNetwork,
+          },
         },
         tx,
       );

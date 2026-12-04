@@ -9,6 +9,7 @@ import {
   PdfExportButton,
 } from '../../../../components/TableControls';
 import { useUiStore } from '../../../../store/ui-store';
+import { getStandardTagClient } from '../../../../components/PayoutNetworkControls';
 
 function formatSourceLabel(bucket) {
   const b = String(bucket || 'AUTO').toUpperCase();
@@ -105,7 +106,7 @@ export function WithdrawHistoryCard({
           <div>
             <h2 className="text-base sm:text-lg font-bold text-slate-100">Withdrawal History</h2>
             <p className="mt-0.5 text-xs text-slate-400">
-              Click any withdrawal row to view fees, timeline milestones, and BscScan receipt.
+              Click any withdrawal row to view fees, timeline milestones, and blockchain receipt.
             </p>
           </div>
           <div className="rounded-xl border border-white/[0.07] bg-white/[0.02] px-3 py-1.5 text-right tabular-nums">
@@ -272,7 +273,9 @@ export function WithdrawHistoryCard({
                         <td className="py-2.5 pr-2 text-slate-300 whitespace-nowrap">
                           {formatSourceLabel(w.sourceBucket)}
                         </td>
-                        <td className="py-2.5 pr-2 text-slate-400 whitespace-nowrap">BEP-20</td>
+                        <td className="py-2.5 pr-2 text-slate-400 whitespace-nowrap">
+                          {getStandardTagClient(w.network)}
+                        </td>
                         <td className="py-2.5 pr-2 text-right font-mono text-slate-400 whitespace-nowrap tabular-nums">
                           {formatUsdt(w.feeAmount || 0)}
                         </td>
@@ -337,8 +340,8 @@ export function WithdrawHistoryCard({
                     </div>
                     <div className="mt-1.5 flex items-center justify-between text-[11px] text-slate-400">
                       <span>
-                        {formatSourceLabel(w.sourceBucket)} · BEP-20 · Fee{' '}
-                        {formatUsdt(w.feeAmount || 0)}
+                        {formatSourceLabel(w.sourceBucket)} · {getStandardTagClient(w.network)} ·
+                        Fee {formatUsdt(w.feeAmount || 0)}
                       </span>
                       <span>{new Date(w.createdAt).toLocaleDateString()}</span>
                     </div>

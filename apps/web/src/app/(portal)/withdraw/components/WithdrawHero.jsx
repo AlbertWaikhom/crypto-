@@ -4,12 +4,15 @@ import * as React from 'react';
 import { ArrowUpFromLine, Eye, EyeOff } from 'lucide-react';
 import { useUiStore } from '../../../../store/ui-store';
 
-function WithdrawHeroComponent({ summary }) {
+function WithdrawHeroComponent({ summary, selectedNetwork }) {
   const balanceHidden = useUiStore((s) => s.balanceHidden);
   const toggleBalanceHidden = useUiStore((s) => s.toggleBalanceHidden);
 
   const isPaused = Boolean(summary?.maintenanceMode || summary?.withdrawalsEnabled === false);
   const isWeekend = Boolean(summary?.weekendNotice?.isWeekend);
+  const activeCount = Array.isArray(summary?.supportedNetworks)
+    ? summary.supportedNetworks.filter((n) => n.isAvailableForWithdrawal !== false).length
+    : 0;
 
   return (
     <section className="relative overflow-hidden rounded-2xl border border-amber-500/20 bg-gradient-to-br from-[#12151f] via-[#0d1017] to-[#0a0c10] px-5 py-4 sm:px-6 sm:py-5">
@@ -59,7 +62,7 @@ function WithdrawHeroComponent({ summary }) {
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2.5">
               <h1 className="text-xl sm:text-2xl font-extrabold tracking-tight text-slate-50">
-                Withdraw USDT
+                Withdraw Funds
               </h1>
               <span
                 className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${
@@ -73,9 +76,11 @@ function WithdrawHeroComponent({ summary }) {
                 />
                 {isPaused
                   ? 'Temporarily Paused'
-                  : isWeekend
-                    ? '24/7 Payout Requests Active (Weekend Yield Break)'
-                    : 'BEP-20 Payouts Active'}
+                  : selectedNetwork
+                    ? `${selectedNetwork.standardLabel} Active`
+                    : isWeekend
+                      ? '24/7 Payout Requests Active'
+                      : `${activeCount || 1} Supported Networks Active`}
               </span>
             </div>
             <p className="mt-1 text-xs sm:text-sm text-slate-300 max-w-2xl">

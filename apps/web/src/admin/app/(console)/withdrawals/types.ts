@@ -88,10 +88,23 @@ export const REJECTION_PRESET_REASONS = [
 ] as const;
 
 export function getNetworkDisplayLabel(network: string | null | undefined): string {
-  const upper = String(network || '').toUpperCase();
-  if (!upper || upper === 'BNB_SMART_CHAIN' || upper === 'BSC' || upper === 'BEP20') {
+  const upper = String(network || '')
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, '');
+  if (
+    !upper ||
+    upper === 'BNBSMARTCHAIN' ||
+    upper === 'BSC' ||
+    upper === 'BEP20' ||
+    upper === 'BNB'
+  ) {
     return 'BNB Smart Chain (BEP-20)';
   }
+  if (upper === 'TRC20' || upper === 'TRON') return 'TRON (TRC-20)';
+  if (upper === 'ERC20' || upper === 'ETHEREUM' || upper === 'ETH') return 'Ethereum (ERC-20)';
+  if (upper === 'POLYGON' || upper === 'MATIC' || upper === 'POL') return 'Polygon (PoS)';
+  if (upper === 'BTC' || upper === 'BITCOIN') return 'Bitcoin (BTC)';
+  if (upper === 'SOL' || upper === 'SOLANA') return 'Solana (SOL)';
   return network || 'BNB Smart Chain (BEP-20)';
 }
 

@@ -10,7 +10,10 @@ import {
   clearWithdrawalRateLimitForTests,
   computeWithdrawalFeeBreakdown,
   generateTotpToken,
+  matchPlatformNetworkForWithdrawal,
+  resolveWithdrawalNetworksFromWallets,
   resolveWithdrawalSourceDeduction,
+  validatePayoutAddressForNetwork,
   verifyWithdrawalSecurityChallenge,
 } from '../src/common/withdrawal-service';
 
@@ -266,5 +269,119 @@ describe('NAVRIX Withdrawal Service & Security Logic', () => {
     });
     expect(dup.isValid).toBe(false);
     expect(dup.failureCode).toBe('DUPLICATE_TRANSACTION');
+  });
+
+  it('validates multi-network payout wallet addresses strictly by blockchain standard', () => {
+    expect(
+      validatePayoutAddressForNetwork('0x71C7656EC7ab88b098defB751B7401B5f6d8976F', 'BEP20').ok,
+    ).toBe(true);
+    expect(
+      validatePayoutAddressForNetwork('0x0000000000000000000000000000000000000000', 'ERC20').ok,
+    ).toBe(false);
+
+    // Valid TRON TRC-20 (34-char starting with T)
+    expect(validatePayoutAddressForNetwork('T9yD14Nj9j7xAB4dbGeiX9h8unkKHxuWwb', 'TRC20').ok).toBe(
+      true,
+    );
+    // Reject EVM 0x address when TRC-20 is selected
+    expect(
+      validatePayoutAddressForNetwork('0x71C7656EC7ab88b098defB751B7401B5f6d8976F', 'TRC20').ok,
+    ).toBe(false);
+
+    // Bitcoin SegWit & Legacy
+    expect(
+      validatePayoutAddressForNetwork('bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4', 'BTC').ok,
+    ).toBe(true);
+    expect(validatePayoutAddressForNetwork('0x1234', 'BTC').ok).toBe(false);
+
+    // Solana Base58
+    expect(
+      validatePayoutAddressForNetwork('7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU', 'SOL').ok,
+    ).toBe(true);
+  });
+
+  it('resolves dynamic Master Admin limits, fees, and availability per network', () => {
+    const resolved = resolveWithdrawalNetworksFromWallets(
+      [
+        {
+          id: 'w-bep',
+          name: 'USDT BEP20',
+          symbol: 'USDT',
+          network: 'BEP20',
+          walletAddress: '0x71C7656EC7ab88b098defB751B7401B5f6d8976F',
+          paymentInstructions: 'BSC',
+          minDeposit: 10,
+          maxDeposit: 100000,
+          minWithdrawal: 10,
+          maxWithdrawal: 10000,
+          withdrawalFeeType: 'FIXED',
+          withdrawalFeeValue: 1,
+          withdrawalNetworkFee: 0.5,
+          withdrawalsEnabled: true,
+          isActive: true,
+        },
+        {
+          id: 'w-trc',
+          name: 'USDT TRC20',
+          symbol: 'USDT',
+          network: 'TRC20',
+          walletAddress: 'T9yD14Nj9j7xAB4dbGeiX9h8unkKHxuWwb',
+          paymentInstructions: 'TRON',
+          minDeposit: 10,
+          maxDeposit: 100000,
+          minWithdrawal: 20,
+          maxWithdrawal: 5000,
+          withdrawalFeeType: 'PERCENT',
+          withdrawalFeeValue: 1.5,
+          withdrawalNetworkFee: 1,
+          withdrawalsEnabled: false,
+          isActive: true,
+        },
+      ],
+      {
+        minWithdrawal: 25,
+        maxWithdrawal: 50000,
+        withdrawalsEnabled: true,
+        maintenanceMode: false,
+        withdrawalFeeType: 'FIXED',
+        withdrawalFeeValue: 0,
+        withdrawalNetworkFee: 0,
+      },
+    );
+
+    expect(resolved).toHaveLength(2);
+    const bep = matchPlatformNetworkForWithdrawal(resolved, 'BNB_SMART_CHAIN', 'USDT');
+    const trc = matchPlatformNetworkForWithdrawal(resolved, 'TRC-20', 'USDT');
+    expect(bep?.minWithdrawal).toBe(10);
+    expect(bep?.maxWithdrawal).toBe(10000);
+    expect(bep?.feeValue).toBe(1);
+    expect(bep?.networkFee).toBe(0.5);
+    expect(bep?.isAvailableForWithdrawal).toBe(true);
+
+    expect(trc?.minWithdrawal).toBe(20);
+    expect(trc?.feeType).toBe('PERCENT');
+    expect(trc?.isAvailableForWithdrawal).toBe(false);
+  });
+
+  it('generates network-specific explorer links in withdrawal timelines', () => {
+    const trcTimeline = buildWithdrawalTimeline({
+      status: 'COMPLETED',
+      network: 'TRC20',
+      createdAt: '2026-11-20T10:00:00Z',
+      reviewedAt: '2026-11-20T11:00:00Z',
+      completedAt: '2026-11-20T12:00:00Z',
+      transactionHash: 'a'.repeat(64),
+    });
+    expect(trcTimeline.explorerUrl).toContain('tronscan.org/#/transaction/');
+
+    const ethTimeline = buildWithdrawalTimeline({
+      status: 'COMPLETED',
+      network: 'ERC20',
+      createdAt: '2026-11-20T10:00:00Z',
+      reviewedAt: '2026-11-20T11:00:00Z',
+      completedAt: '2026-11-20T12:00:00Z',
+      transactionHash: `0x${'b'.repeat(64)}`,
+    });
+    expect(ethTimeline.explorerUrl).toContain('etherscan.io/tx/');
   });
 });

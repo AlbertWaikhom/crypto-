@@ -14,7 +14,7 @@ import {
 import { formatUsdt } from '@navrix/ui';
 import { useUiStore } from '../../../../store/ui-store';
 
-function WithdrawRulesAndBreakdownComponent({ summary }) {
+function WithdrawRulesAndBreakdownComponent({ summary, selectedNetwork }) {
   const balanceHidden = useUiStore((s) => s.balanceHidden);
   const [rulesExpanded, setRulesExpanded] = React.useState(false);
 
@@ -22,9 +22,17 @@ function WithdrawRulesAndBreakdownComponent({ summary }) {
   const principal = Math.max(0, Number(summary?.availablePrincipal ?? 0));
   const totalAvailable = earnings + principal;
 
-  const minW = Number(summary?.minWithdrawal ?? 20);
-  const minProfitW = Number(summary?.minProfitWithdrawal ?? minW);
-  const feeConfig = summary?.feeConfig || { feeType: 'FIXED', feeValue: 0, networkFee: 0 };
+  const assetSymbol = selectedNetwork?.symbol || 'USDT';
+  const minW = Number(selectedNetwork?.minWithdrawal ?? summary?.minWithdrawal ?? 20);
+  const maxW = Number(selectedNetwork?.maxWithdrawal ?? summary?.maxWithdrawal ?? 50000);
+  const minProfitW = Math.max(minW, Number(summary?.minProfitWithdrawal ?? minW));
+  const feeConfig = selectedNetwork
+    ? {
+        feeType: selectedNetwork.feeType,
+        feeValue: selectedNetwork.feeValue,
+        networkFee: selectedNetwork.networkFee,
+      }
+    : summary?.feeConfig || { feeType: 'FIXED', feeValue: 0, networkFee: 0 };
 
   const chartSlices = React.useMemo(() => {
     const raw = [
@@ -44,8 +52,8 @@ function WithdrawRulesAndBreakdownComponent({ summary }) {
 
   const coreRules = [
     {
-      title: 'Earnings Withdrawal',
-      text: `Withdraw settled yields anytime above ${formatUsdt(minProfitW)} USDT.`,
+      title: selectedNetwork ? `${selectedNetwork.standardLabel} Limits` : 'Earnings Withdrawal',
+      text: `Withdraw between ${formatUsdt(minW)} and ${formatUsdt(maxW)} ${assetSymbol} (earnings minimum: ${formatUsdt(minProfitW)} ${assetSymbol}).`,
     },
     {
       title: 'Principal Unlock',
@@ -59,19 +67,19 @@ function WithdrawRulesAndBreakdownComponent({ summary }) {
 
   const extendedRules = [
     {
-      title: 'Registered Wallet Security',
-      text: 'Payouts only route to your verified BEP-20 address managed in Account Settings (with a 24h security hold after edits).',
+      title: 'Multi-Network Wallet Security',
+      text: 'Payouts route exclusively to your verified saved wallets matching the selected blockchain standard.',
     },
     {
       title: 'Fee Transparency',
       text:
         feeConfig.feeValue === 0 && feeConfig.networkFee === 0
-          ? 'Platform fee is currently 0.00 USDT; exact fees are always previewed before confirmation.'
+          ? `Platform fee for ${selectedNetwork?.standardLabel || 'this network'} is currently 0.00 ${assetSymbol}.`
           : `Active fee structure: ${
               feeConfig.feeType === 'PERCENT'
                 ? `${feeConfig.feeValue}% platform fee`
-                : `${formatUsdt(feeConfig.feeValue)} USDT platform fee`
-            } + ${formatUsdt(feeConfig.networkFee)} USDT network fee.`,
+                : `${formatUsdt(feeConfig.feeValue)} ${assetSymbol} platform fee`
+            } + ${formatUsdt(feeConfig.networkFee)} ${assetSymbol} network fee.`,
     },
     {
       title: '24/7 Request Window',

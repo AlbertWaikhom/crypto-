@@ -25,6 +25,7 @@ import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
 import { AuthenticatedUser, CurrentUser } from '../common/decorators/current-user.decorator';
 import { PrismaService } from '../common/prisma.service';
 import { AppException } from '../common/errors/app.exception';
+import { SettingsService } from '../settings/settings.service';
 import {
   buildUnifiedMePayload,
   decodeBase64Avatar,
@@ -34,6 +35,14 @@ import {
   resolveSafeAvatarReadPath,
   saveUserAvatarBuffer,
 } from '../common/account-settings';
+import {
+  deleteUserPayoutWalletRecord,
+  getPlatformConfiguredWallets,
+  listUserPayoutWalletsNormalized,
+  resolveWithdrawalNetworksFromWallets,
+  setDefaultUserPayoutWalletRecord,
+  upsertUserPayoutWalletRecord,
+} from '../common/withdrawal-service';
 
 export class UpdateProfileDto {
   @IsOptional()
@@ -108,7 +117,71 @@ export class UpdateComplianceDto {
 
 @Injectable()
 export class UsersService {
-  constructor(private readonly prisma: PrismaService) {}
+  private readonly payoutWalletLockHours = Math.max(
+    0,
+    Number(process.env.PAYOUT_WALLET_CHANGE_LOCK_HOURS ?? 0),
+  );
+
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly settingsService: SettingsService,
+  ) {}
+
+  async listPayoutWallets(userId: string) {
+    const [runtime, walletsConfig] = await Promise.all([
+      this.settingsService.getRuntimeSettings(),
+      getPlatformConfiguredWallets(this.prisma),
+    ]);
+    const supportedNetworks = resolveWithdrawalNetworksFromWallets(walletsConfig, runtime);
+    const wallets = await listUserPayoutWalletsNormalized(this.prisma, userId);
+    return { wallets, supportedNetworks };
+  }
+
+  async upsertPayoutWallet(userId: string, body: Record<string, unknown>) {
+    const runtime = await this.settingsService.getRuntimeSettings();
+    const res = await upsertUserPayoutWalletRecord(
+      this.prisma,
+      userId,
+      {
+        walletId: typeof body.walletId === 'string' ? body.walletId : undefined,
+        address: typeof body.address === 'string' ? body.address : undefined,
+        confirmAddress: typeof body.confirmAddress === 'string' ? body.confirmAddress : undefined,
+        network: typeof body.network === 'string' ? body.network : undefined,
+        asset: typeof body.asset === 'string' ? body.asset : undefined,
+        label: typeof body.label === 'string' ? body.label : undefined,
+        isDefault:
+          body.setDefault !== undefined
+            ? Boolean(body.setDefault)
+            : body.isDefault !== undefined
+              ? Boolean(body.isDefault)
+              : undefined,
+        password: typeof body.password === 'string' ? body.password : undefined,
+        otp: typeof body.otp === 'string' ? body.otp : undefined,
+      },
+      runtime,
+      this.payoutWalletLockHours,
+    );
+    if (!res.ok) {
+      throw new AppException(res.code, res.message, res.status);
+    }
+    return this.getMe(userId);
+  }
+
+  async setDefaultPayoutWallet(userId: string, walletId: string) {
+    const res = await setDefaultUserPayoutWalletRecord(this.prisma, userId, walletId);
+    if (!res.ok) {
+      throw new AppException(res.code, res.message, res.status);
+    }
+    return this.getMe(userId);
+  }
+
+  async deletePayoutWallet(userId: string, walletId: string) {
+    const res = await deleteUserPayoutWalletRecord(this.prisma, userId, walletId);
+    if (!res.ok) {
+      throw new AppException(res.code, res.message, res.status);
+    }
+    return this.getMe(userId);
+  }
 
   async getMe(userId: string) {
     return buildUnifiedMePayload(this.prisma, userId);
@@ -294,6 +367,72 @@ export class UsersController {
   })
   async updateCompliance(@CurrentUser() user: AuthenticatedUser, @Body() dto: UpdateComplianceDto) {
     return this.usersService.updateCompliance(user.id, dto);
+  }
+
+  @Get('me/payout-wallets')
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard)
+  @ApiOperation({
+    summary: 'List user saved multi-network payout wallets and active admin networks',
+  })
+  async listPayoutWallets(@CurrentUser() user: AuthenticatedUser) {
+    return this.usersService.listPayoutWallets(user.id);
+  }
+
+  @Post('me/payout-wallets')
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard)
+  @ApiOperation({ summary: 'Add a verified multi-network payout wallet' })
+  async addPayoutWallet(
+    @CurrentUser() user: AuthenticatedUser,
+    @Body() body: Record<string, unknown>,
+  ) {
+    return this.usersService.upsertPayoutWallet(user.id, body);
+  }
+
+  @Patch('me/payout-wallets/:id')
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard)
+  @ApiOperation({ summary: 'Update or set default on a saved payout wallet' })
+  async updatePayoutWalletById(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id') id: string,
+    @Body() body: Record<string, unknown>,
+  ) {
+    if (
+      body.setDefault === true &&
+      body.address === undefined &&
+      body.network === undefined &&
+      body.label === undefined
+    ) {
+      return this.usersService.setDefaultPayoutWallet(user.id, id);
+    }
+    return this.usersService.upsertPayoutWallet(user.id, { ...body, walletId: id });
+  }
+
+  @Delete('me/payout-wallets/:id')
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard)
+  @ApiOperation({ summary: 'Delete a saved payout wallet' })
+  async deletePayoutWalletById(@CurrentUser() user: AuthenticatedUser, @Param('id') id: string) {
+    return this.usersService.deletePayoutWallet(user.id, id);
+  }
+
+  @Put('me/payout-wallet')
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard)
+  @ApiOperation({
+    summary: 'Legacy/single-endpoint payout wallet save/update (multi-network aware)',
+  })
+  async updatePayoutWallet(
+    @CurrentUser() user: AuthenticatedUser,
+    @Body() body: Record<string, unknown>,
+  ) {
+    return this.usersService.upsertPayoutWallet(user.id, {
+      ...body,
+      network: typeof body.network === 'string' ? body.network : 'BEP20',
+      isDefault: body.isDefault !== undefined ? Boolean(body.isDefault) : true,
+    });
   }
 }
 

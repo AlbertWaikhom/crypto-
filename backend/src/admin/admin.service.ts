@@ -54,6 +54,11 @@ import {
 } from '../common/yield-engine';
 import { invalidateUserPortfolioCache } from '../common/portfolio-analytics';
 import {
+  getPlatformConfiguredWallets,
+  savePlatformConfiguredWallets,
+  validateAdminPlatformWalletPayload,
+} from '../common/withdrawal-service';
+import {
   formatPdfAmount,
   formatPdfTimestampUtc,
   generateNavrixPdfBuffer,
@@ -2964,5 +2969,137 @@ export class AdminService {
     });
 
     return updated;
+  }
+
+  async listWallets() {
+    const [wallets, runtime, depositCounts] = await Promise.all([
+      getPlatformConfiguredWallets(this.prisma),
+      this.settingsService.getRuntimeSettings(),
+      this.prisma.deposit.groupBy({
+        by: ['receivingAddress'],
+        _count: { id: true },
+        _sum: { requestedAmount: true },
+      }),
+    ]);
+
+    const statsMap: Record<string, { count: number; totalVolume: string }> = {};
+    for (const d of depositCounts) {
+      if (d.receivingAddress) {
+        statsMap[d.receivingAddress] = {
+          count: d._count.id,
+          totalVolume: d._sum.requestedAmount ? d._sum.requestedAmount.toFixed(2) : '0.00',
+        };
+      }
+    }
+
+    return wallets.map((w) => ({
+      ...w,
+      minWithdrawal:
+        w.minWithdrawal !== undefined && Number(w.minWithdrawal) > 0
+          ? Number(w.minWithdrawal)
+          : runtime.minWithdrawal,
+      maxWithdrawal:
+        w.maxWithdrawal !== undefined && Number(w.maxWithdrawal) > 0
+          ? Number(w.maxWithdrawal)
+          : runtime.maxWithdrawal,
+      withdrawalFeeType: w.withdrawalFeeType || runtime.withdrawalFeeType,
+      withdrawalFeeValue: w.withdrawalFeeValue ?? runtime.withdrawalFeeValue,
+      withdrawalNetworkFee: w.withdrawalNetworkFee ?? runtime.withdrawalNetworkFee,
+      withdrawalsEnabled: w.withdrawalsEnabled !== false,
+      depositCount: statsMap[w.walletAddress]?.count || 0,
+      totalVolume: statsMap[w.walletAddress]?.totalVolume || '0.00',
+    }));
+  }
+
+  async createWallet(dto: Record<string, unknown>, meta: AdminRequestMeta) {
+    const runtime = await this.settingsService.getRuntimeSettings();
+    const check = validateAdminPlatformWalletPayload(dto, runtime);
+    if (!check.ok) {
+      throw new AppException(check.code, check.message, HttpStatus.BAD_REQUEST);
+    }
+
+    const wallets = await getPlatformConfiguredWallets(this.prisma);
+    wallets.push(check.wallet);
+    await savePlatformConfiguredWallets(this.prisma, wallets, meta.adminId);
+
+    await this.auditService.record({
+      adminId: meta.adminId,
+      actorRole: meta.adminRole,
+      action: 'ADD_PLATFORM_WALLET',
+      targetType: 'PLATFORM_WALLET',
+      targetId: check.wallet.id,
+      newValue: check.wallet as unknown as Record<string, unknown>,
+      ipAddress: meta.ipAddress,
+      userAgent: meta.userAgent,
+      requestId: meta.requestId,
+    });
+
+    return check.wallet;
+  }
+
+  async updateWallet(id: string, dto: Record<string, unknown>, meta: AdminRequestMeta) {
+    const [wallets, runtime] = await Promise.all([
+      getPlatformConfiguredWallets(this.prisma),
+      this.settingsService.getRuntimeSettings(),
+    ]);
+    const idx = wallets.findIndex((w) => w.id === id);
+    if (idx === -1) {
+      throw new AppException(
+        'WALLET_NOT_FOUND',
+        'Specified platform wallet does not exist.',
+        HttpStatus.NOT_FOUND,
+      );
+    }
+    const prev = { ...wallets[idx] };
+    const check = validateAdminPlatformWalletPayload(dto, runtime, prev);
+    if (!check.ok) {
+      throw new AppException(check.code, check.message, HttpStatus.BAD_REQUEST);
+    }
+
+    wallets[idx] = check.wallet;
+    await savePlatformConfiguredWallets(this.prisma, wallets, meta.adminId);
+
+    await this.auditService.record({
+      adminId: meta.adminId,
+      actorRole: meta.adminRole,
+      action: 'UPDATE_PLATFORM_WALLET',
+      targetType: 'PLATFORM_WALLET',
+      targetId: id,
+      oldValue: prev as unknown as Record<string, unknown>,
+      newValue: check.wallet as unknown as Record<string, unknown>,
+      ipAddress: meta.ipAddress,
+      userAgent: meta.userAgent,
+      requestId: meta.requestId,
+    });
+
+    return check.wallet;
+  }
+
+  async deleteWallet(id: string, meta: AdminRequestMeta) {
+    const wallets = await getPlatformConfiguredWallets(this.prisma);
+    const idx = wallets.findIndex((w) => w.id === id);
+    if (idx === -1) {
+      throw new AppException(
+        'WALLET_NOT_FOUND',
+        'Specified platform wallet does not exist.',
+        HttpStatus.NOT_FOUND,
+      );
+    }
+    const [removed] = wallets.splice(idx, 1);
+    await savePlatformConfiguredWallets(this.prisma, wallets, meta.adminId);
+
+    await this.auditService.record({
+      adminId: meta.adminId,
+      actorRole: meta.adminRole,
+      action: 'REMOVE_PLATFORM_WALLET',
+      targetType: 'PLATFORM_WALLET',
+      targetId: id,
+      oldValue: removed as unknown as Record<string, unknown>,
+      ipAddress: meta.ipAddress,
+      userAgent: meta.userAgent,
+      requestId: meta.requestId,
+    });
+
+    return { removed: true, id };
   }
 }

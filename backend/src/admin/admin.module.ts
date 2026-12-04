@@ -696,6 +696,43 @@ export class AdminController {
   ) {
     return this.adminService.updateSetting(dto, this.buildMeta(user, req));
   }
+
+  @Get('wallets')
+  @ApiOperation({ summary: 'List configured multi-network platform payment & payout wallets' })
+  async getWallets() {
+    return this.adminService.listWallets();
+  }
+
+  @Post('wallets')
+  @ApiOperation({ summary: 'Create a configured platform payment & payout network wallet' })
+  async createWallet(
+    @CurrentUser() user: AuthenticatedUser,
+    @Body() body: Record<string, unknown>,
+    @Req() req: Request,
+  ) {
+    return this.adminService.createWallet(body, this.buildMeta(user, req));
+  }
+
+  @Put('wallets/:id')
+  @ApiOperation({ summary: 'Update platform network wallet limits, fees, address, or status' })
+  async updateWallet(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id') id: string,
+    @Body() body: Record<string, unknown>,
+    @Req() req: Request,
+  ) {
+    return this.adminService.updateWallet(id, body, this.buildMeta(user, req));
+  }
+
+  @Delete('wallets/:id')
+  @ApiOperation({ summary: 'Remove a configured platform network wallet' })
+  async deleteWallet(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id') id: string,
+    @Req() req: Request,
+  ) {
+    return this.adminService.deleteWallet(id, this.buildMeta(user, req));
+  }
 }
 
 @Module({

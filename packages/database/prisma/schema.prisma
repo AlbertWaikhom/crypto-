@@ -150,7 +150,7 @@ model User {
   tutorialCompleted   Boolean    @default(false) @map("tutorial_completed")
   tutorialCompletedAt DateTime?  @map("tutorial_completed_at")
   // Registered payout wallet (Wallet ID) — mandatory before any withdrawal request
-  payoutWalletAddress   String?   @map("payout_wallet_address") @db.VarChar(64)
+  payoutWalletAddress   String?   @map("payout_wallet_address") @db.VarChar(128)
   payoutWalletNetwork   String    @default("BNB_SMART_CHAIN") @map("payout_wallet_network") @db.VarChar(32)
   payoutWalletUpdatedAt DateTime? @map("payout_wallet_updated_at")
   payoutWalletLockUntil DateTime? @map("payout_wallet_lock_until")
@@ -167,6 +167,7 @@ model User {
   authTokens          AuthToken[]
   complianceProfile   ComplianceProfile?
   wallets             Wallet[]
+  payoutWallets       UserPayoutWallet[]
   deposits            Deposit[]            @relation("UserDeposits")
   reviewedDeposits    Deposit[]            @relation("ReviewedDeposits")
   paymentSubmissions  PaymentSubmission[]
@@ -261,6 +262,26 @@ model Wallet {
 
   @@unique([userId, asset])
   @@map("wallets")
+}
+
+model UserPayoutWallet {
+  id            String    @id @default(uuid()) @db.Char(36)
+  userId        String    @map("user_id") @db.Char(36)
+  label         String?   @db.VarChar(80)
+  asset         String    @default("USDT") @db.VarChar(16)
+  network       String    @db.VarChar(32)
+  walletAddress String    @map("wallet_address") @db.VarChar(128)
+  isDefault     Boolean   @default(false) @map("is_default")
+  lockUntil     DateTime? @map("lock_until")
+  createdAt     DateTime  @default(now()) @map("created_at")
+  updatedAt     DateTime  @updatedAt @map("updated_at")
+
+  user          User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, network, walletAddress])
+  @@index([userId, isDefault])
+  @@index([userId, network])
+  @@map("user_payout_wallets")
 }
 
 model LedgerEntry {
@@ -567,7 +588,7 @@ model Withdrawal {
   netAmount          Decimal                @map("net_amount") @db.Decimal(24, 8)
   asset              String                 @default("USDT") @db.VarChar(16)
   network            String                 @default("BNB_SMART_CHAIN") @db.VarChar(32)
-  destinationAddress String                 @map("destination_address") @db.VarChar(64)
+  destinationAddress String                 @map("destination_address") @db.VarChar(128)
   profitPortion      Decimal                @default(0) @map("profit_portion") @db.Decimal(24, 8)
   sourceBucket       String                 @default("AUTO") @map("source_bucket") @db.VarChar(24)
   transactionHash    String?                @unique @map("transaction_hash") @db.VarChar(80)

@@ -138,19 +138,22 @@ export function WithdrawConfirmModal({
               <div className="flex items-center justify-between gap-2">
                 <span className="text-slate-400">Requested Amount</span>
                 <span className="font-mono font-semibold text-slate-200 tabular-nums">
-                  {formatUsdt(createdReceipt.amount)} USDT
+                  {formatUsdt(createdReceipt.amount)}{' '}
+                  {createdReceipt.asset || draft?.asset || 'USDT'}
                 </span>
               </div>
               <div className="flex items-center justify-between gap-2">
                 <span className="text-slate-400">Transaction Fee</span>
                 <span className="font-mono text-slate-300 tabular-nums">
-                  {formatUsdt(createdReceipt.feeAmount || 0)} USDT
+                  {formatUsdt(createdReceipt.feeAmount || 0)}{' '}
+                  {createdReceipt.asset || draft?.asset || 'USDT'}
                 </span>
               </div>
               <div className="flex items-center justify-between gap-2 border-t border-white/[0.07] pt-2">
                 <span className="font-semibold text-slate-200">Net Receivable</span>
                 <span className="font-mono text-sm font-extrabold text-emerald-400 tabular-nums">
-                  {formatUsdt(createdReceipt.netAmount || createdReceipt.amount)} USDT
+                  {formatUsdt(createdReceipt.netAmount || createdReceipt.amount)}{' '}
+                  {createdReceipt.asset || draft?.asset || 'USDT'}
                 </span>
               </div>
             </div>
@@ -206,19 +209,19 @@ export function WithdrawConfirmModal({
               <div className="flex items-center justify-between gap-2">
                 <span className="text-slate-400">Withdrawal Amount</span>
                 <span className="font-mono font-semibold text-slate-100 tabular-nums">
-                  {formatUsdt(draft.amount)} USDT
+                  {formatUsdt(draft.amount)} {draft.asset || 'USDT'}
                 </span>
               </div>
               <div className="flex items-center justify-between gap-2">
                 <span className="text-slate-400">Transaction Fee</span>
                 <span className="font-mono text-slate-300 tabular-nums">
-                  {formatUsdt(draft.feeAmount)} USDT
+                  {formatUsdt(draft.feeAmount)} {draft.asset || 'USDT'}
                 </span>
               </div>
               <div className="flex items-center justify-between gap-2 border-y border-white/[0.07] py-2">
                 <span className="font-semibold text-slate-200">You Will Receive</span>
                 <span className="font-mono text-sm font-extrabold text-emerald-400 tabular-nums">
-                  {formatUsdt(draft.netAmount)} USDT
+                  {formatUsdt(draft.netAmount)} {draft.asset || 'USDT'}
                 </span>
               </div>
               <div className="flex items-center justify-between gap-2 pt-1">
@@ -297,9 +300,10 @@ export function WithdrawConfirmModal({
                   className="mt-0.5 h-4 w-4 rounded border-slate-600 accent-amber-500"
                 />
                 <span>
-                  I confirm the registered <strong className="text-slate-100">BEP-20</strong> wallet
-                  address is accurate. Funds are locked in withdrawal escrow immediately and cannot
-                  be reversed once settled on-chain.
+                  I confirm the selected{' '}
+                  <strong className="text-amber-300">{draft.standardLabel || 'BEP-20'}</strong>{' '}
+                  network and destination wallet address are accurate. Cross-chain transfers to an
+                  incompatible wallet cannot be reversed once settled on-chain.
                 </span>
               </label>
 

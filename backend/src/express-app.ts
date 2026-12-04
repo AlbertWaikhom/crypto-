@@ -130,13 +130,21 @@ import {
   buildWithdrawalSummary,
   buildWithdrawalTimeline,
   checkWithdrawalRateLimit,
-  computeWithdrawalFeeBreakdown,
+  deleteUserPayoutWalletRecord,
   formatNetworkLabel,
   formatSourceLabel,
-  normalizeSourceBucket,
+  getPlatformConfiguredWallets,
+  listUserPayoutWalletsNormalized,
+  normalizeNetworkCode,
   parseWithdrawalFeeConfig,
+  resolveAndValidateWithdrawalRequest,
+  resolveWithdrawalNetworksFromWallets,
   resolveWithdrawalSourceDeduction,
-  verifyWithdrawalSecurityChallenge,
+  setDefaultUserPayoutWalletRecord,
+  upsertUserPayoutWalletRecord,
+  validatePayoutAddressForNetwork,
+  type PlatformNetworkWalletConfig,
+  type WithdrawalFeeType,
 } from './common/withdrawal-service';
 import {
   applySecurePasswordChange,
@@ -1796,21 +1804,7 @@ async function verifyDepositOnChain(params: {
   });
 }
 
-export interface PlatformWalletConfig {
-  id: string;
-  name: string;
-  symbol: string;
-  network: string;
-  walletAddress: string;
-  qrCodeUrl?: string | null;
-  paymentInstructions: string;
-  minDeposit: number;
-  maxDeposit: number;
-  isActive: boolean;
-  isDefault?: boolean;
-  createdAt: string;
-  updatedAt: string;
-}
+export type PlatformWalletConfig = PlatformNetworkWalletConfig;
 
 export interface MarketSymbolConfig {
   symbol: string;
@@ -6060,102 +6054,38 @@ router.post(
       );
     }
 
-    const network = String(req.body?.network || 'BNB_SMART_CHAIN')
-      .trim()
-      .toUpperCase();
-    if (network !== 'BNB_SMART_CHAIN') {
-      return sendError(
-        res,
-        'UNSUPPORTED_NETWORK',
-        'Only BNB Smart Chain (BEP-20) is supported for USDT withdrawals.',
-        400,
-      );
-    }
-
-    const amount = Number(req.body?.amount);
-
-    // Destination is ALWAYS the user's registered payout wallet (Wallet ID) — never a
-    // client-supplied address — so a hijacked session cannot redirect funds per-request.
-    const payoutOwner = await prisma.user.findUniqueOrThrow({
-      where: { id: req.userId! },
-      select: {
-        payoutWalletAddress: true,
-        payoutWalletNetwork: true,
-        payoutWalletLockUntil: true,
-        twoFactorEnabled: true,
-        twoFactorSecretEnc: true,
-        passwordHash: true,
-      },
-    });
-    if (!payoutOwner.payoutWalletAddress) {
-      return sendError(
-        res,
-        'PAYOUT_WALLET_REQUIRED',
-        'Add your withdrawal Wallet ID in Account Settings before requesting a withdrawal.',
-        400,
-      );
-    }
-    const addrCheck = evmAddressSchema.safeParse(payoutOwner.payoutWalletAddress);
-    if (!addrCheck.success) {
-      return sendError(
-        res,
-        'PAYOUT_WALLET_INVALID',
-        'Your saved Wallet ID is no longer valid. Please update it in Account Settings.',
-        400,
-      );
-    }
-    if (payoutOwner.payoutWalletLockUntil && payoutOwner.payoutWalletLockUntil > new Date()) {
-      return sendError(
-        res,
-        'PAYOUT_WALLET_SECURITY_HOLD',
-        `Your Wallet ID was recently changed. For your security, withdrawals are on hold until ${payoutOwner.payoutWalletLockUntil.toISOString()}.`,
-        423,
-        { lockUntil: payoutOwner.payoutWalletLockUntil.toISOString() },
-      );
-    }
-
-    const securityCheck = await verifyWithdrawalSecurityChallenge({
-      twoFactorEnabled: payoutOwner.twoFactorEnabled,
-      twoFactorSecretEnc: payoutOwner.twoFactorSecretEnc,
-      passwordHash: payoutOwner.passwordHash,
+    const validation = await resolveAndValidateWithdrawalRequest(prisma, {
+      userId: req.userId!,
+      amount: Number(req.body?.amount),
+      network: req.body?.network,
+      asset: req.body?.asset,
+      platformWalletId: req.body?.platformWalletId,
+      payoutWalletId: req.body?.payoutWalletId,
+      destinationAddress: req.body?.destinationAddress,
+      sourceBucket: req.body?.sourceBucket,
       totpCode: req.body?.totpCode,
       securityPassword: req.body?.securityPassword,
+      allowUnregisteredDestinationFallback: false,
+      runtime,
     });
-    if (!securityCheck.ok) {
-      return sendError(res, securityCheck.code, securityCheck.message, securityCheck.status);
-    }
-
-    const sourceBucket = normalizeSourceBucket(req.body?.sourceBucket);
-
-    const effectiveMinWithdrawal =
-      sourceBucket === 'PROFIT'
-        ? await computeEffectiveMinProfitWithdrawal(prisma, req.userId!, runtime.minWithdrawal)
-        : runtime.minWithdrawal;
-
-    if (
-      !Number.isFinite(amount) ||
-      amount <= 0 ||
-      amount < effectiveMinWithdrawal ||
-      amount > runtime.maxWithdrawal
-    ) {
+    if (!validation.ok) {
       return sendError(
         res,
-        'WITHDRAWAL_AMOUNT_OUT_OF_RANGE',
-        `${sourceBucket === 'PROFIT' ? 'Earnings withdrawal' : sourceBucket === 'PRINCIPAL' ? 'Principal withdrawal' : 'Withdrawal'} amount must be between ${effectiveMinWithdrawal} USDT and ${runtime.maxWithdrawal} USDT.`,
-        400,
+        validation.code,
+        validation.message,
+        validation.status,
+        validation.details,
       );
     }
 
-    const amountDecimal = new Prisma.Decimal(amount.toFixed(8));
-    const feeBreakdown = computeWithdrawalFeeBreakdown(amountDecimal, runtime);
-    if (feeBreakdown.netAmount.lte(0)) {
-      return sendError(
-        res,
-        'WITHDRAWAL_NET_TOO_LOW',
-        `Withdrawal amount must exceed transaction fees (${feeBreakdown.feeAmount.toFixed(2)} USDT).`,
-        400,
-      );
-    }
+    const {
+      matchedNetwork,
+      storageNetwork,
+      destinationAddress,
+      amountDecimal,
+      sourceBucket,
+      feeBreakdown,
+    } = validation;
 
     const created = await prisma.$transaction(async (tx) => {
       await processDueInvestmentMaturities(req.userId!).catch(() => undefined);
@@ -6198,9 +6128,9 @@ router.post(
           feeAmount: feeBreakdown.feeAmount,
           networkFee: feeBreakdown.networkFee,
           netAmount: feeBreakdown.netAmount,
-          asset: 'USDT',
-          network: payoutOwner.payoutWalletNetwork || 'BNB_SMART_CHAIN',
-          destinationAddress: addrCheck.data,
+          asset: matchedNetwork.symbol,
+          network: storageNetwork,
+          destinationAddress,
           status: WithdrawalStatus.PENDING_REVIEW,
         },
       });
@@ -6210,10 +6140,12 @@ router.post(
           userId: req.userId!,
           eventType: NotificationEventType.WITHDRAWAL_REQUESTED,
           title: 'Withdrawal Request Submitted',
-          message: `Your ${formatSourceLabel(sourceBucket).toLowerCase()} withdrawal ${withdrawalUid} (${amountDecimal.toFixed(2)} USDT; Net: ${feeBreakdown.netAmount.toFixed(2)} USDT) has been reserved for review.`,
+          message: `Your ${formatSourceLabel(sourceBucket).toLowerCase()} withdrawal ${withdrawalUid} (${amountDecimal.toFixed(2)} ${matchedNetwork.symbol} via ${matchedNetwork.standardLabel}; Net: ${feeBreakdown.netAmount.toFixed(2)} ${matchedNetwork.symbol}) has been reserved for review.`,
           metadata: {
             withdrawalUid,
             sourceBucket,
+            asset: matchedNetwork.symbol,
+            network: storageNetwork,
             feeAmount: feeBreakdown.feeAmount.toFixed(2),
             netAmount: feeBreakdown.netAmount.toFixed(2),
           },
@@ -6574,150 +6506,137 @@ router.post(
   }),
 );
 
+router.get(
+  '/users/me/payout-wallets',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    const [runtime, walletsConfig] = await Promise.all([
+      getRuntimeSettings(),
+      getPlatformConfiguredWallets(prisma),
+    ]);
+    const supportedNetworks = resolveWithdrawalNetworksFromWallets(walletsConfig, runtime);
+    const wallets = await listUserPayoutWalletsNormalized(prisma, req.userId!);
+    return sendSuccess(res, {
+      wallets,
+      supportedNetworks,
+    });
+  }),
+);
+
+router.post(
+  '/users/me/payout-wallets',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    const { address, confirmAddress, network, asset, label, isDefault, password, otp } =
+      req.body || {};
+    const runtime = await getRuntimeSettings();
+    const meta = getRequestMeta(req);
+    const result = await upsertUserPayoutWalletRecord(
+      prisma,
+      req.userId!,
+      { address, confirmAddress, network, asset, label, isDefault, password, otp },
+      runtime,
+      PAYOUT_WALLET_CHANGE_LOCK_HOURS,
+      meta,
+    );
+    if (!result.ok) {
+      return sendError(res, result.code, result.message, result.status);
+    }
+    return sendSuccess(res, await buildMePayload(req.userId!), 201);
+  }),
+);
+
+router.patch(
+  '/users/me/payout-wallets/:id',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    const walletId = String(req.params.id);
+    const { setDefault, address, confirmAddress, network, asset, label, isDefault, password, otp } =
+      req.body || {};
+
+    if (
+      setDefault === true &&
+      address === undefined &&
+      network === undefined &&
+      label === undefined
+    ) {
+      const defRes = await setDefaultUserPayoutWalletRecord(prisma, req.userId!, walletId);
+      if (!defRes.ok) {
+        return sendError(res, defRes.code, defRes.message, defRes.status);
+      }
+      return sendSuccess(res, await buildMePayload(req.userId!));
+    }
+
+    const runtime = await getRuntimeSettings();
+    const meta = getRequestMeta(req);
+    const result = await upsertUserPayoutWalletRecord(
+      prisma,
+      req.userId!,
+      {
+        walletId,
+        address,
+        confirmAddress,
+        network,
+        asset,
+        label,
+        isDefault: setDefault ?? isDefault,
+        password,
+        otp,
+      },
+      runtime,
+      PAYOUT_WALLET_CHANGE_LOCK_HOURS,
+      meta,
+    );
+    if (!result.ok) {
+      return sendError(res, result.code, result.message, result.status);
+    }
+    return sendSuccess(res, await buildMePayload(req.userId!));
+  }),
+);
+
+router.delete(
+  '/users/me/payout-wallets/:id',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    const walletId = String(req.params.id);
+    const result = await deleteUserPayoutWalletRecord(prisma, req.userId!, walletId);
+    if (!result.ok) {
+      return sendError(res, result.code, result.message, result.status);
+    }
+    return sendSuccess(res, await buildMePayload(req.userId!));
+  }),
+);
+
 router.put(
   '/users/me/payout-wallet',
   requireAuth,
   asyncHandler(async (req, res) => {
-    const { address, confirmAddress, password, otp } = req.body || {};
-
-    const addrCheck = evmAddressSchema.safeParse(String(address || '').trim());
-    if (!addrCheck.success) {
-      return sendError(
-        res,
-        'INVALID_WALLET_ADDRESS',
-        addrCheck.error.issues[0]?.message ||
-          'Enter a valid BEP-20 wallet address (0x followed by 40 hex characters).',
-        400,
-      );
-    }
-    const newAddress = addrCheck.data;
-
-    if (
-      confirmAddress !== undefined &&
-      String(confirmAddress).trim().toLowerCase() !== newAddress.toLowerCase()
-    ) {
-      return sendError(res, 'WALLET_CONFIRMATION_MISMATCH', 'Wallet IDs do not match.', 400);
-    }
-
-    if (/^0x0{40}$/i.test(newAddress)) {
-      return sendError(
-        res,
-        'INVALID_WALLET_ADDRESS',
-        'The zero address cannot receive funds.',
-        400,
-      );
-    }
-
+    const { walletId, address, confirmAddress, network, asset, label, isDefault, password, otp } =
+      req.body || {};
     const runtime = await getRuntimeSettings();
-    const blockedAddresses = [runtime.receivingWalletAddress, runtime.usdtContractAddress]
-      .filter(Boolean)
-      .map((a) => String(a).toLowerCase());
-    if (blockedAddresses.includes(newAddress.toLowerCase())) {
-      return sendError(
-        res,
-        'INVALID_WALLET_ADDRESS',
-        'This address belongs to the platform and cannot be used as your personal Wallet ID.',
-        400,
-      );
-    }
-
-    const user = await prisma.user.findUniqueOrThrow({ where: { id: req.userId! } });
-
-    if (user.payoutWalletAddress?.toLowerCase() === newAddress.toLowerCase()) {
-      return sendError(
-        res,
-        'WALLET_UNCHANGED',
-        'This Wallet ID is already saved on your account.',
-        400,
-      );
-    }
-
-    let verifiedVia: 'PASSWORD' | 'EMAIL_OTP' | null = null;
-    const otpDigits = String(otp || '').replace(/\D/g, '');
-    if (otpDigits.length === 6) {
-      const tokenHash = hashOtpForUser(user.id, 'PAYOUT_WALLET_OTP', otpDigits);
-      const token = await prisma.authToken.findUnique({ where: { tokenHash } });
-      if (!token || token.userId !== user.id || token.usedAt || token.expiresAt < new Date()) {
-        return sendError(
-          res,
-          'INVALID_OR_EXPIRED_OTP',
-          'Invalid or expired 6-digit code. Request a new code and try again.',
-          400,
-        );
-      }
-      await prisma.authToken.update({ where: { id: token.id }, data: { usedAt: new Date() } });
-      verifiedVia = 'EMAIL_OTP';
-    } else if (password) {
-      if (!user.passwordHash || !(await bcrypt.compare(String(password), user.passwordHash))) {
-        return sendError(res, 'PASSWORD_MISMATCH', 'Current password is incorrect.', 401);
-      }
-      verifiedVia = 'PASSWORD';
-    }
-    if (!verifiedVia) {
-      return sendError(
-        res,
-        'REVERIFICATION_REQUIRED',
-        user.passwordHash
-          ? 'Confirm this change with your current password or a 6-digit email code.'
-          : 'Confirm this change with the 6-digit code sent to your email.',
-        401,
-      );
-    }
-
-    const now = new Date();
-    const isChange = Boolean(user.payoutWalletAddress);
-    const lockUntil =
-      isChange && PAYOUT_WALLET_CHANGE_LOCK_HOURS > 0
-        ? new Date(now.getTime() + PAYOUT_WALLET_CHANGE_LOCK_HOURS * 3_600_000)
-        : null;
     const meta = getRequestMeta(req);
-
-    await prisma.$transaction(async (tx) => {
-      await tx.user.update({
-        where: { id: user.id },
-        data: {
-          payoutWalletAddress: newAddress,
-          payoutWalletNetwork: 'BNB_SMART_CHAIN',
-          payoutWalletUpdatedAt: now,
-          payoutWalletLockUntil: lockUntil,
-        },
-      });
-
-      await recordAudit(
-        {
-          adminId: null,
-          actorRole: user.role,
-          action: AuditAction.PAYOUT_WALLET_UPDATED,
-          targetType: 'USER',
-          targetId: user.publicUid,
-          oldValue: { payoutWalletAddress: user.payoutWalletAddress },
-          newValue: { payoutWalletAddress: newAddress, verifiedVia, lockUntil },
-          ipAddress: meta.ipAddress,
-          userAgent: meta.userAgent,
-          requestId: meta.requestId,
-        },
-        tx,
-      );
-
-      await notifyUser(
-        {
-          userId: user.id,
-          eventType: NotificationEventType.PAYOUT_WALLET_UPDATED,
-          title: isChange ? 'Withdrawal Wallet ID Changed' : 'Withdrawal Wallet ID Saved',
-          message: isChange
-            ? `Your withdrawal Wallet ID was changed to ${newAddress.slice(0, 8)}…${newAddress.slice(-6)}.${
-                lockUntil
-                  ? ` Withdrawals are on a security hold until ${lockUntil.toUTCString()}.`
-                  : ''
-              } If this was not you, contact support immediately.`
-            : `Your withdrawal Wallet ID ${newAddress.slice(0, 8)}…${newAddress.slice(-6)} is now registered.`,
-          metadata: { verifiedVia, lockUntil: lockUntil?.toISOString() ?? null },
-        },
-        tx,
-      );
-    });
-
-    return sendSuccess(res, await buildMePayload(user.id));
+    const result = await upsertUserPayoutWalletRecord(
+      prisma,
+      req.userId!,
+      {
+        walletId,
+        address,
+        confirmAddress,
+        network: network || 'BEP20',
+        asset,
+        label,
+        isDefault: isDefault ?? true,
+        password,
+        otp,
+      },
+      runtime,
+      PAYOUT_WALLET_CHANGE_LOCK_HOURS,
+      meta,
+    );
+    if (!result.ok) {
+      return sendError(res, result.code, result.message, result.status);
+    }
+    return sendSuccess(res, await buildMePayload(req.userId!));
   }),
 );
 
@@ -7911,7 +7830,7 @@ router.get(
   requireAuth,
   requireAdmin,
   asyncHandler(async (_req, res) => {
-    const wallets = await getPlatformWallets();
+    const [wallets, runtime] = await Promise.all([getPlatformWallets(), getRuntimeSettings()]);
     const depositCounts = await prisma.deposit.groupBy({
       by: ['receivingAddress'],
       _count: { id: true },
@@ -7928,6 +7847,18 @@ router.get(
     }
     const enriched = wallets.map((w) => ({
       ...w,
+      minWithdrawal:
+        w.minWithdrawal !== undefined && Number(w.minWithdrawal) > 0
+          ? Number(w.minWithdrawal)
+          : runtime.minWithdrawal,
+      maxWithdrawal:
+        w.maxWithdrawal !== undefined && Number(w.maxWithdrawal) > 0
+          ? Number(w.maxWithdrawal)
+          : runtime.maxWithdrawal,
+      withdrawalFeeType: w.withdrawalFeeType || runtime.withdrawalFeeType,
+      withdrawalFeeValue: w.withdrawalFeeValue ?? runtime.withdrawalFeeValue,
+      withdrawalNetworkFee: w.withdrawalNetworkFee ?? runtime.withdrawalNetworkFee,
+      withdrawalsEnabled: w.withdrawalsEnabled !== false,
       depositCount: statsMap[w.walletAddress]?.count || 0,
       totalVolume: statsMap[w.walletAddress]?.totalVolume || '0.00',
     }));
@@ -7941,6 +7872,7 @@ router.post(
   requireAdmin,
   asyncHandler(async (req, res) => {
     const meta = getRequestMeta(req);
+    const runtime = await getRuntimeSettings();
     const {
       name,
       symbol,
@@ -7949,6 +7881,12 @@ router.post(
       paymentInstructions,
       minDeposit,
       maxDeposit,
+      minWithdrawal,
+      maxWithdrawal,
+      withdrawalFeeType,
+      withdrawalFeeValue,
+      withdrawalNetworkFee,
+      withdrawalsEnabled,
       isActive,
     } = req.body || {};
     if (!name || !symbol || !network || !walletAddress) {
@@ -7959,19 +7897,86 @@ router.post(
         400,
       );
     }
-    const cleanAddress = String(walletAddress).trim();
+    const cleanSymbol = String(symbol).trim().toUpperCase();
+    const cleanNetwork = normalizeNetworkCode(network);
+    const addrValid = validatePayoutAddressForNetwork(String(walletAddress).trim(), cleanNetwork);
+    if (!addrValid.ok) {
+      return sendError(res, addrValid.code, addrValid.message, 400);
+    }
+    const parsedMinDep = minDeposit !== undefined ? Number(minDeposit) : 10;
+    const parsedMaxDep = maxDeposit !== undefined ? Number(maxDeposit) : 100000;
+    if (
+      !Number.isFinite(parsedMinDep) ||
+      parsedMinDep <= 0 ||
+      !Number.isFinite(parsedMaxDep) ||
+      parsedMaxDep < parsedMinDep
+    ) {
+      return sendError(
+        res,
+        'INVALID_DEPOSIT_LIMITS',
+        'Maximum deposit must be greater than or equal to minimum deposit.',
+        400,
+      );
+    }
+    const parsedMinW = minWithdrawal !== undefined ? Number(minWithdrawal) : runtime.minWithdrawal;
+    const parsedMaxW = maxWithdrawal !== undefined ? Number(maxWithdrawal) : runtime.maxWithdrawal;
+    if (
+      !Number.isFinite(parsedMinW) ||
+      parsedMinW <= 0 ||
+      !Number.isFinite(parsedMaxW) ||
+      parsedMaxW < parsedMinW
+    ) {
+      return sendError(
+        res,
+        'INVALID_WITHDRAWAL_LIMITS',
+        'Maximum withdrawal must be greater than or equal to minimum withdrawal.',
+        400,
+      );
+    }
+    const feeType: WithdrawalFeeType =
+      String(withdrawalFeeType || runtime.withdrawalFeeType)
+        .trim()
+        .toUpperCase() === 'PERCENT'
+        ? 'PERCENT'
+        : 'FIXED';
+    const feeVal =
+      withdrawalFeeValue !== undefined ? Number(withdrawalFeeValue) : runtime.withdrawalFeeValue;
+    const netFeeVal =
+      withdrawalNetworkFee !== undefined
+        ? Number(withdrawalNetworkFee)
+        : runtime.withdrawalNetworkFee;
+    if (!Number.isFinite(feeVal) || feeVal < 0 || !Number.isFinite(netFeeVal) || netFeeVal < 0) {
+      return sendError(res, 'INVALID_WITHDRAWAL_FEE', 'Withdrawal fees cannot be negative.', 400);
+    }
+    if (feeType === 'PERCENT' && feeVal > 50) {
+      return sendError(
+        res,
+        'INVALID_WITHDRAWAL_FEE',
+        'Percentage withdrawal fee cannot exceed 50%.',
+        400,
+      );
+    }
+
+    const cleanAddress = addrValid.normalizedAddress;
     const wallets = await getPlatformWallets();
     const newWallet: PlatformWalletConfig = {
       id: `wallet-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
       name: String(name).trim(),
-      symbol: String(symbol).trim().toUpperCase(),
-      network: String(network).trim().toUpperCase(),
+      symbol: cleanSymbol,
+      network: cleanNetwork,
       walletAddress: cleanAddress,
       paymentInstructions: String(
-        paymentInstructions || `Send ${symbol} on the ${network} network to this address.`,
+        paymentInstructions ||
+          `Send ${cleanSymbol} on the ${cleanNetwork} network to this address.`,
       ).trim(),
-      minDeposit: Number(minDeposit) > 0 ? Number(minDeposit) : 10,
-      maxDeposit: Number(maxDeposit) > 0 ? Number(maxDeposit) : 100000,
+      minDeposit: parsedMinDep,
+      maxDeposit: parsedMaxDep,
+      minWithdrawal: parsedMinW,
+      maxWithdrawal: parsedMaxW,
+      withdrawalFeeType: feeType,
+      withdrawalFeeValue: feeVal,
+      withdrawalNetworkFee: netFeeVal,
+      withdrawalsEnabled: withdrawalsEnabled !== false,
       isActive: isActive !== false,
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
@@ -8004,24 +8009,111 @@ router.put(
       return sendError(res, 'WALLET_NOT_FOUND', 'Specified platform wallet does not exist.', 404);
     }
     const prev = { ...wallets[idx] };
+    const runtime = await getRuntimeSettings();
     const updates = req.body || {};
+    const nextNetwork =
+      updates.network !== undefined ? normalizeNetworkCode(updates.network) : prev.network;
+    const nextAddress =
+      updates.walletAddress !== undefined
+        ? String(updates.walletAddress).trim()
+        : prev.walletAddress;
+    if (updates.walletAddress !== undefined || updates.network !== undefined) {
+      const addrValid = validatePayoutAddressForNetwork(nextAddress, nextNetwork);
+      if (!addrValid.ok) {
+        return sendError(res, addrValid.code, addrValid.message, 400);
+      }
+    }
+    const nextMinDep =
+      updates.minDeposit !== undefined ? Number(updates.minDeposit) : prev.minDeposit;
+    const nextMaxDep =
+      updates.maxDeposit !== undefined ? Number(updates.maxDeposit) : prev.maxDeposit;
+    if (
+      !Number.isFinite(nextMinDep) ||
+      nextMinDep <= 0 ||
+      !Number.isFinite(nextMaxDep) ||
+      nextMaxDep < nextMinDep
+    ) {
+      return sendError(
+        res,
+        'INVALID_DEPOSIT_LIMITS',
+        'Maximum deposit must be greater than or equal to minimum deposit.',
+        400,
+      );
+    }
+    const nextMinW =
+      updates.minWithdrawal !== undefined
+        ? Number(updates.minWithdrawal)
+        : (prev.minWithdrawal ?? runtime.minWithdrawal);
+    const nextMaxW =
+      updates.maxWithdrawal !== undefined
+        ? Number(updates.maxWithdrawal)
+        : (prev.maxWithdrawal ?? runtime.maxWithdrawal);
+    if (
+      !Number.isFinite(nextMinW) ||
+      nextMinW <= 0 ||
+      !Number.isFinite(nextMaxW) ||
+      nextMaxW < nextMinW
+    ) {
+      return sendError(
+        res,
+        'INVALID_WITHDRAWAL_LIMITS',
+        'Maximum withdrawal must be greater than or equal to minimum withdrawal.',
+        400,
+      );
+    }
+    const nextFeeType: WithdrawalFeeType =
+      updates.withdrawalFeeType !== undefined
+        ? String(updates.withdrawalFeeType).trim().toUpperCase() === 'PERCENT'
+          ? 'PERCENT'
+          : 'FIXED'
+        : prev.withdrawalFeeType || runtime.withdrawalFeeType;
+    const nextFeeVal =
+      updates.withdrawalFeeValue !== undefined
+        ? Number(updates.withdrawalFeeValue)
+        : (prev.withdrawalFeeValue ?? runtime.withdrawalFeeValue);
+    const nextNetFee =
+      updates.withdrawalNetworkFee !== undefined
+        ? Number(updates.withdrawalNetworkFee)
+        : (prev.withdrawalNetworkFee ?? runtime.withdrawalNetworkFee);
+    if (
+      !Number.isFinite(nextFeeVal) ||
+      nextFeeVal < 0 ||
+      !Number.isFinite(nextNetFee) ||
+      nextNetFee < 0
+    ) {
+      return sendError(res, 'INVALID_WITHDRAWAL_FEE', 'Withdrawal fees cannot be negative.', 400);
+    }
+    if (nextFeeType === 'PERCENT' && nextFeeVal > 50) {
+      return sendError(
+        res,
+        'INVALID_WITHDRAWAL_FEE',
+        'Percentage withdrawal fee cannot exceed 50%.',
+        400,
+      );
+    }
+
     wallets[idx] = {
       ...prev,
       name: updates.name !== undefined ? String(updates.name).trim() : prev.name,
       symbol:
         updates.symbol !== undefined ? String(updates.symbol).trim().toUpperCase() : prev.symbol,
-      network:
-        updates.network !== undefined ? String(updates.network).trim().toUpperCase() : prev.network,
-      walletAddress:
-        updates.walletAddress !== undefined
-          ? String(updates.walletAddress).trim()
-          : prev.walletAddress,
+      network: nextNetwork,
+      walletAddress: nextAddress,
       paymentInstructions:
         updates.paymentInstructions !== undefined
           ? String(updates.paymentInstructions).trim()
           : prev.paymentInstructions,
-      minDeposit: updates.minDeposit !== undefined ? Number(updates.minDeposit) : prev.minDeposit,
-      maxDeposit: updates.maxDeposit !== undefined ? Number(updates.maxDeposit) : prev.maxDeposit,
+      minDeposit: nextMinDep,
+      maxDeposit: nextMaxDep,
+      minWithdrawal: nextMinW,
+      maxWithdrawal: nextMaxW,
+      withdrawalFeeType: nextFeeType,
+      withdrawalFeeValue: nextFeeVal,
+      withdrawalNetworkFee: nextNetFee,
+      withdrawalsEnabled:
+        updates.withdrawalsEnabled !== undefined
+          ? Boolean(updates.withdrawalsEnabled)
+          : prev.withdrawalsEnabled !== false,
       isActive: updates.isActive !== undefined ? Boolean(updates.isActive) : prev.isActive,
       updatedAt: new Date().toISOString(),
     };

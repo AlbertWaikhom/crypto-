@@ -15,6 +15,10 @@ import {
 } from 'lucide-react';
 import { Button, CopyButton, formatUsdt, WithdrawalStatusBadge } from '@navrix/ui';
 import { apiRequest } from '../../../../lib/api';
+import {
+  getNetworkExplorerTxUrl,
+  getNetworkLongLabelClient,
+} from '../../../../components/PayoutNetworkControls';
 
 function formatSourceDisplay(bucket) {
   const b = String(bucket || 'AUTO').toUpperCase();
@@ -24,9 +28,7 @@ function formatSourceDisplay(bucket) {
 }
 
 function formatNetworkDisplay(network) {
-  const n = String(network || 'BNB_SMART_CHAIN').toUpperCase();
-  if (n === 'BNB_SMART_CHAIN') return 'BNB Smart Chain (BEP-20)';
-  return n.replace(/_/g, ' ');
+  return getNetworkLongLabelClient(network || 'BNB_SMART_CHAIN');
 }
 
 function buildFallbackTimeline(w, reviewSlaHours = 24) {
@@ -131,11 +133,10 @@ export function WithdrawDetailModal({ withdrawal, reviewSlaHours = 24, onClose }
       : buildFallbackTimeline(row, reviewSlaHours);
   const explorerUrl =
     row.explorerUrl ||
-    (row.status === 'COMPLETED' &&
-    row.transactionHash &&
-    /^0x[a-f0-9]{64}$/i.test(row.transactionHash)
-      ? `https://bscscan.com/tx/${row.transactionHash.toLowerCase()}`
+    (row.status === 'COMPLETED' && row.transactionHash
+      ? getNetworkExplorerTxUrl(row.network, row.transactionHash)
       : null);
+  const assetSym = row.asset || 'USDT';
 
   return (
     <div
@@ -197,7 +198,7 @@ export function WithdrawDetailModal({ withdrawal, reviewSlaHours = 24, onClose }
           <div className="rounded-xl border border-white/[0.07] bg-[#07080b] p-3">
             <div className="text-[10px] uppercase tracking-wider text-slate-400">Gross Amount</div>
             <div className="mt-1 font-mono text-sm font-bold text-slate-100 tabular-nums">
-              {formatUsdt(row.amount)} USDT
+              {formatUsdt(row.amount)} {assetSym}
             </div>
           </div>
           <div className="rounded-xl border border-white/[0.07] bg-[#07080b] p-3">
@@ -205,7 +206,7 @@ export function WithdrawDetailModal({ withdrawal, reviewSlaHours = 24, onClose }
               Transaction Fee
             </div>
             <div className="mt-1 font-mono text-sm font-bold text-slate-300 tabular-nums">
-              {formatUsdt(row.feeAmount || 0)} USDT
+              {formatUsdt(row.feeAmount || 0)} {assetSym}
             </div>
           </div>
           <div className="rounded-xl border border-white/[0.07] bg-[#07080b] p-3">
@@ -213,7 +214,7 @@ export function WithdrawDetailModal({ withdrawal, reviewSlaHours = 24, onClose }
               Net Receivable
             </div>
             <div className="mt-1 font-mono text-sm font-extrabold text-emerald-400 tabular-nums">
-              {formatUsdt(row.netAmount || row.amount)} USDT
+              {formatUsdt(row.netAmount || row.amount)} {assetSym}
             </div>
           </div>
           <div className="rounded-xl border border-white/[0.07] bg-[#07080b] p-3">
@@ -258,7 +259,7 @@ export function WithdrawDetailModal({ withdrawal, reviewSlaHours = 24, onClose }
                     rel="noreferrer"
                     className="inline-flex items-center gap-1 rounded-md border border-emerald-500/35 bg-emerald-500/10 px-2 py-0.5 font-sans text-[11px] font-semibold text-emerald-300 hover:bg-emerald-500/20"
                   >
-                    <span>BscScan</span>
+                    <span>View Receipt</span>
                     <ExternalLink className="h-3 w-3" />
                   </a>
                 ) : null}

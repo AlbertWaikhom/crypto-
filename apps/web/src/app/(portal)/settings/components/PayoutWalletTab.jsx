@@ -2,309 +2,376 @@
 
 import * as React from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { AlertCircle, AlertTriangle, Lock, Mail, ShieldCheck, Wallet } from 'lucide-react';
+import { motion, AnimatePresence } from 'framer-motion';
+import {
+  AlertCircle,
+  AlertTriangle,
+  CheckCircle2,
+  Clock,
+  Pencil,
+  Plus,
+  ShieldCheck,
+  Star,
+  Trash2,
+  Wallet,
+} from 'lucide-react';
 import { Button, CopyButton } from '@navrix/ui';
 import { apiRequest, ClientApiError } from '../../../../lib/api';
+import {
+  AddEditPayoutWalletModal,
+  getNetworkLongLabelClient,
+  getStandardTagClient,
+  NetworkCoinIcon,
+  formatNetworkFeeTag,
+} from '../../../../components/PayoutNetworkControls';
 import styles from '../settings.module.css';
 
 export function PayoutWalletTab({ me, loading }) {
   const queryClient = useQueryClient();
 
-  const [walletAddress, setWalletAddress] = React.useState('');
-  const [confirmWalletAddress, setConfirmWalletAddress] = React.useState('');
-  const [walletPassword, setWalletPassword] = React.useState('');
-  const [walletOtp, setWalletOtp] = React.useState('');
-  const [walletOtpSent, setWalletOtpSent] = React.useState(false);
-  const [walletOtpBusy, setWalletOtpBusy] = React.useState(false);
-  const [walletSubmitting, setWalletSubmitting] = React.useState(false);
-  const [walletError, setWalletError] = React.useState(null);
-  const [walletSuccess, setWalletSuccess] = React.useState(null);
-  const [useOtpVerification, setUseOtpVerification] = React.useState(false);
+  const supportedNetworks = React.useMemo(
+    () => (Array.isArray(me?.supportedPayoutNetworks) ? me.supportedPayoutNetworks : []),
+    [me],
+  );
+  const payoutWallets = React.useMemo(
+    () => (Array.isArray(me?.payoutWallets) ? me.payoutWallets : []),
+    [me],
+  );
 
-  const handleSendWalletOtp = async () => {
-    setWalletOtpBusy(true);
-    setWalletError(null);
-    setWalletSuccess(null);
-    try {
-      const res = await apiRequest('/users/me/payout-wallet/otp', { method: 'POST' });
-      setWalletOtpSent(true);
-      setUseOtpVerification(true);
-      setWalletSuccess(`Verification code dispatched to ${res?.maskedEmail || 'your email'}.`);
-    } catch (err) {
-      setWalletError(
-        err instanceof ClientApiError ? err.message : 'Could not send verification code.',
-      );
-    } finally {
-      setWalletOtpBusy(false);
+  const [modalOpen, setModalOpen] = React.useState(false);
+  const [editingWallet, setEditingWallet] = React.useState(null);
+  const [busyId, setBusyId] = React.useState(null);
+  const [statusFeedback, setStatusFeedback] = React.useState(null);
+
+  const invalidateAll = async (updatedMe) => {
+    if (updatedMe) {
+      queryClient.setQueryData(['users-me'], updatedMe);
     }
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ['users-me'] }),
+      queryClient.invalidateQueries({ queryKey: ['withdrawal-summary'] }),
+    ]);
   };
 
-  const handleSaveWallet = async (e) => {
-    e.preventDefault();
-    setWalletError(null);
-    setWalletSuccess(null);
-
-    const clean = walletAddress.trim();
-    const cleanConfirm = confirmWalletAddress.trim();
-
-    if (!clean.startsWith('0x') || clean.length !== 42) {
-      setWalletError('Please enter a valid 42-character BEP-20 wallet address (starts with 0x).');
-      return;
-    }
-    if (clean.toLowerCase() !== cleanConfirm.toLowerCase()) {
-      setWalletError('Wallet ID and confirmation address do not match.');
-      return;
-    }
-
-    setWalletSubmitting(true);
+  const handleSetDefault = async (wallet) => {
+    setStatusFeedback(null);
+    setBusyId(wallet.id);
     try {
-      await apiRequest('/users/me/payout-wallet', {
-        method: 'PUT',
-        body: JSON.stringify({
-          address: clean,
-          confirmAddress: cleanConfirm,
-          password: !useOtpVerification && me?.hasPassword ? walletPassword : undefined,
-          otp: useOtpVerification || !me?.hasPassword ? walletOtp.trim() : undefined,
-        }),
+      const updatedMe = await apiRequest(`/users/me/payout-wallets/${wallet.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ setDefault: true }),
       });
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ['users-me'] }),
-        queryClient.invalidateQueries({ queryKey: ['withdrawal-summary'] }),
-      ]);
-      setWalletAddress('');
-      setConfirmWalletAddress('');
-      setWalletPassword('');
-      setWalletOtp('');
-      setWalletOtpSent(false);
-      setWalletSuccess('Mandatory withdrawal Wallet ID registered successfully.');
+      await invalidateAll(updatedMe);
+      setStatusFeedback({
+        type: 'ok',
+        message: `"${wallet.label}" set as your primary default payout wallet.`,
+      });
     } catch (err) {
-      setWalletError(err instanceof ClientApiError ? err.message : 'Failed to save Wallet ID.');
+      setStatusFeedback({
+        type: 'err',
+        message: err instanceof ClientApiError ? err.message : 'Unable to set default wallet.',
+      });
     } finally {
-      setWalletSubmitting(false);
+      setBusyId(null);
     }
   };
 
-  if (loading) {
-    return (
-      <section className={styles.card}>
-        <div className="space-y-4 animate-pulse">
-          <div className="h-6 w-64 rounded bg-white/10" />
-          <div className="h-20 rounded-xl bg-white/10" />
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div className="h-11 rounded-xl bg-white/10" />
-            <div className="h-11 rounded-xl bg-white/10" />
-          </div>
-        </div>
-      </section>
-    );
-  }
+  const handleRemove = async (wallet) => {
+    if (
+      typeof window !== 'undefined' &&
+      !window.confirm(`Remove payout wallet "${wallet.label}" (${wallet.address})?`)
+    ) {
+      return;
+    }
+    setStatusFeedback(null);
+    setBusyId(wallet.id);
+    try {
+      const updatedMe = await apiRequest(`/users/me/payout-wallets/${wallet.id}`, {
+        method: 'DELETE',
+      });
+      await invalidateAll(updatedMe);
+      setStatusFeedback({
+        type: 'ok',
+        message: `Removed "${wallet.label}" from your saved payout wallets.`,
+      });
+    } catch (err) {
+      setStatusFeedback({
+        type: 'err',
+        message: err instanceof ClientApiError ? err.message : 'Unable to remove wallet.',
+      });
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const activeNetworkCount = supportedNetworks.filter(
+    (n) => n.isAvailableForWithdrawal !== false,
+  ).length;
 
   return (
-    <section className={styles.card}>
-      <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-start gap-3">
-          <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-amber-500/10 border border-amber-400/25 text-amber-400 shrink-0">
-            <Wallet className="h-4.5 w-4.5" />
+    <div className={styles.settingsCard}>
+      <div className={styles.cardHeader}>
+        <div className={styles.cardHeaderLeft}>
+          <div className={styles.cardIconBox}>
+            <Wallet className="w-5 h-5" />
           </div>
           <div>
-            <h2 className="text-base font-bold text-slate-100 flex flex-wrap items-center gap-2">
-              <span>Mandatory Withdrawal Wallet ID</span>
-              {me?.payoutWallet?.address ? (
-                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 border border-emerald-500/30 px-2.5 py-0.5 text-[11px] font-bold text-emerald-300">
-                  <ShieldCheck className="h-3 w-3" />
-                  Active (BEP-20)
-                </span>
-              ) : (
-                <span className="inline-flex items-center gap-1 rounded-full bg-rose-500/15 border border-rose-500/30 px-2.5 py-0.5 text-[11px] font-bold text-rose-300">
-                  <AlertCircle className="h-3 w-3" />
-                  Not Registered
-                </span>
-              )}
-            </h2>
-            <p className="text-xs text-slate-400 mt-0.5">
-              All outbound USDT withdrawals are automatically routed exclusively to this verified
-              BEP-20 wallet.
+            <h2 className={styles.cardTitle}>Multi-Network Payout Wallets</h2>
+            <p className={styles.cardSubtitle}>
+              Manage destination wallets across all Master Admin supported blockchain networks.
             </p>
           </div>
         </div>
+        <Button
+          type="button"
+          variant="gold"
+          size="sm"
+          disabled={loading}
+          onClick={() => {
+            setEditingWallet(null);
+            setModalOpen(true);
+          }}
+        >
+          <Plus className="mr-1.5 h-3.5 w-3.5" />
+          Add Payout Wallet
+        </Button>
       </div>
 
-      {me?.payoutWallet?.address ? (
-        <div className="mb-5 rounded-xl border border-emerald-500/30 bg-emerald-950/20 p-4">
-          <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
-            <span className="text-xs font-semibold text-emerald-300 uppercase tracking-wider">
-              Registered Destination Wallet
-            </span>
-            <span className="text-[11px] text-slate-400 font-mono">
-              Network: BNB Smart Chain (BEP-20)
-            </span>
-          </div>
-          <div className="flex flex-wrap items-center justify-between gap-3 bg-[#07080b] rounded-lg p-3 border border-white/[0.08] font-mono">
-            <span className="text-sm font-bold text-amber-300 break-all">
-              {me.payoutWallet.address}
-            </span>
-            <CopyButton value={me.payoutWallet.address} label="Copy Wallet ID" />
-          </div>
-          {me.payoutWallet.lockUntil ? (
-            <div className="mt-3 flex items-center gap-2 text-xs text-amber-300 bg-amber-500/10 border border-amber-500/20 rounded-lg p-2.5">
-              <AlertTriangle className="h-4 w-4 shrink-0" />
-              <span>
-                Security Hold Active: Recent address update places withdrawals on hold until{' '}
-                <strong className="font-mono text-white">
-                  {new Date(me.payoutWallet.lockUntil).toLocaleString()}
-                </strong>
-                .
-              </span>
-            </div>
-          ) : null}
+      {/* Supported Active Admin Networks Strip */}
+      <div className="mb-5 rounded-xl border border-amber-500/20 bg-amber-500/[0.04] px-4 py-3">
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+          <span className="font-semibold text-amber-300">
+            Active Withdrawal Networks ({activeNetworkCount})
+          </span>
+          <span className="text-[11px] text-slate-400">
+            Limits &amp; fees sync automatically with platform treasury policy
+          </span>
         </div>
-      ) : (
-        <div className="mb-5 rounded-xl border border-rose-500/30 bg-rose-950/20 p-4">
-          <div className="flex items-start gap-2.5 text-xs text-rose-200">
-            <AlertCircle className="h-4 w-4 shrink-0 text-rose-400 mt-0.5" />
-            <div>
-              <strong className="font-semibold text-rose-300">Withdrawals Locked: </strong>
-              You must register a valid BEP-20 USDT Wallet ID before requesting outbound
-              withdrawals.
-            </div>
+        {supportedNetworks.length > 0 ? (
+          <div className="mt-2 flex flex-wrap gap-1.5">
+            {supportedNetworks.map((net) => {
+              const enabled = net.isAvailableForWithdrawal !== false;
+              return (
+                <span
+                  key={net.id}
+                  className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-medium ${
+                    enabled
+                      ? 'border-white/[0.1] bg-[#07090e] text-slate-200'
+                      : 'border-rose-500/25 bg-rose-500/5 text-rose-300/80 line-through'
+                  }`}
+                >
+                  <span
+                    className={`h-1.5 w-1.5 rounded-full ${
+                      enabled ? 'bg-emerald-400' : 'bg-rose-400'
+                    }`}
+                  />
+                  <span>{net.standardLabel}</span>
+                  <span className="text-slate-400">
+                    ({net.minWithdrawal}–{Number(net.maxWithdrawal).toLocaleString()} {net.symbol})
+                  </span>
+                </span>
+              );
+            })}
           </div>
+        ) : (
+          <p className="mt-1.5 text-[11px] text-slate-400">
+            No active payout networks configured yet.
+          </p>
+        )}
+      </div>
+
+      {statusFeedback && (
+        <div
+          className={`mb-4 flex items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5 text-xs ${
+            statusFeedback.type === 'ok'
+              ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-300'
+              : 'border-rose-500/35 bg-rose-500/10 text-rose-300'
+          }`}
+        >
+          <span>{statusFeedback.message}</span>
+          <button
+            type="button"
+            onClick={() => setStatusFeedback(null)}
+            className="text-[11px] underline opacity-80 hover:opacity-100"
+          >
+            Dismiss
+          </button>
         </div>
       )}
 
-      {walletError ? (
-        <div className="mb-4 rounded-xl border border-rose-500/40 bg-rose-500/10 p-3 text-xs text-rose-300">
-          {walletError}
+      {loading ? (
+        <div className="space-y-3 animate-pulse">
+          <div className="h-24 rounded-xl bg-white/[0.04]" />
+          <div className="h-24 rounded-xl bg-white/[0.04]" />
         </div>
-      ) : null}
-
-      {walletSuccess ? (
-        <div className="mb-4 rounded-xl border border-emerald-500/40 bg-emerald-500/10 p-3 text-xs text-emerald-300">
-          {walletSuccess}
+      ) : payoutWallets.length === 0 ? (
+        <div className="rounded-2xl border border-dashed border-white/[0.12] bg-[#07080b] p-6 text-center">
+          <Wallet className="mx-auto h-8 w-8 text-amber-400/80" />
+          <h3 className="mt-2.5 text-sm font-bold text-slate-100">No Payout Wallets Configured</h3>
+          <p className="mx-auto mt-1 max-w-md text-xs text-slate-400">
+            Add at least one destination wallet across any enabled network (e.g. USDT BEP-20,
+            TRC-20, or ERC-20) to receive withdrawals seamlessly.
+          </p>
+          <Button
+            type="button"
+            variant="gold"
+            size="sm"
+            className="mt-4"
+            onClick={() => {
+              setEditingWallet(null);
+              setModalOpen(true);
+            }}
+          >
+            <Plus className="mr-1.5 h-3.5 w-3.5" />
+            Add First Payout Wallet
+          </Button>
         </div>
-      ) : null}
-
-      <form onSubmit={handleSaveWallet} className="space-y-4">
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-          <div>
-            <label htmlFor="wallet-address-input" className={styles.label}>
-              {me?.payoutWallet?.address ? 'New BEP-20 Wallet ID' : 'BEP-20 Wallet ID (0x...)'}
-            </label>
-            <input
-              id="wallet-address-input"
-              type="text"
-              required
-              value={walletAddress}
-              onChange={(e) => setWalletAddress(e.target.value)}
-              placeholder="0x..."
-              className={`${styles.input} font-mono`}
-            />
-          </div>
-
-          <div>
-            <label htmlFor="wallet-confirm-input" className={styles.label}>
-              Confirm Wallet ID
-            </label>
-            <input
-              id="wallet-confirm-input"
-              type="text"
-              required
-              value={confirmWalletAddress}
-              onChange={(e) => setConfirmWalletAddress(e.target.value)}
-              placeholder="Re-enter 0x address"
-              className={`${styles.input} font-mono`}
-            />
-          </div>
-        </div>
-
-        <div className="rounded-xl border border-white/[0.08] bg-[#07080b] p-4 space-y-3">
-          <div className="text-xs font-semibold text-slate-200 flex items-center gap-1.5">
-            <Lock className="h-3.5 w-3.5 text-amber-400" />
-            <span>Security Re-Verification</span>
-          </div>
-
-          {me?.hasPassword && !useOtpVerification ? (
-            <div>
-              <label
-                htmlFor="wallet-pwd-input"
-                className="mb-1 block text-xs font-medium text-slate-400"
-              >
-                Account Password
-              </label>
-              <div className="flex flex-col sm:flex-row gap-2">
-                <input
-                  id="wallet-pwd-input"
-                  type="password"
-                  value={walletPassword}
-                  onChange={(e) => setWalletPassword(e.target.value)}
-                  placeholder="Enter account password"
-                  className={styles.input}
-                />
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  onClick={handleSendWalletOtp}
-                  disabled={walletOtpBusy}
-                  className="shrink-0 text-xs gap-1"
+      ) : (
+        <div className="space-y-3">
+          <AnimatePresence initial={false}>
+            {payoutWallets.map((w) => {
+              const lockActive = w.lockUntil && new Date(w.lockUntil) > new Date();
+              const netDisabled = w.networkEnabled === false;
+              const isBusy = busyId === w.id;
+              return (
+                <motion.div
+                  key={w.id}
+                  layout
+                  initial={{ opacity: 0, y: 8 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: -6 }}
+                  transition={{ duration: 0.18 }}
+                  className={`rounded-2xl border p-4 transition-colors ${
+                    w.isDefault
+                      ? 'border-amber-500/40 bg-amber-500/[0.04]'
+                      : 'border-white/[0.08] bg-[#07080b]'
+                  }`}
                 >
-                  <Mail className="h-3.5 w-3.5" />
-                  Use Email OTP
-                </Button>
-              </div>
-            </div>
-          ) : (
-            <div>
-              <label
-                htmlFor="wallet-otp-input"
-                className="mb-1 block text-xs font-medium text-slate-400"
-              >
-                6-Digit Email Verification Code
-              </label>
-              <div className="flex flex-col sm:flex-row gap-2">
-                <input
-                  id="wallet-otp-input"
-                  type="text"
-                  maxLength={6}
-                  value={walletOtp}
-                  onChange={(e) => setWalletOtp(e.target.value)}
-                  placeholder="6-digit code"
-                  className={`${styles.input} font-mono text-center tracking-widest`}
-                />
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  onClick={handleSendWalletOtp}
-                  disabled={walletOtpBusy}
-                  className="shrink-0 text-xs gap-1"
-                >
-                  <Mail className="h-3.5 w-3.5" />
-                  {walletOtpSent ? 'Resend Code' : 'Send Code'}
-                </Button>
-              </div>
-              {me?.hasPassword ? (
-                <button
-                  type="button"
-                  onClick={() => setUseOtpVerification(false)}
-                  className="mt-1.5 text-[11px] text-amber-400 hover:underline"
-                >
-                  Use password instead
-                </button>
-              ) : null}
-            </div>
-          )}
-        </div>
+                  <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+                    <div className="flex min-w-0 items-start gap-3">
+                      <NetworkCoinIcon symbol={w.asset || 'USDT'} />
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-sm font-bold text-slate-100">{w.label}</span>
+                          <span className="rounded-md border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 text-[11px] font-semibold text-amber-300">
+                            {w.asset} ({getStandardTagClient(w.network)})
+                          </span>
+                          {w.isDefault && (
+                            <span className="inline-flex items-center gap-1 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[11px] font-semibold text-emerald-300">
+                              <Star className="h-3 w-3 fill-emerald-400" />
+                              Default
+                            </span>
+                          )}
+                          {lockActive ? (
+                            <span className="inline-flex items-center gap-1 rounded-md border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 text-[11px] font-medium text-amber-300">
+                              <Clock className="h-3 w-3" /> Security Hold
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 rounded-md border border-emerald-500/25 bg-emerald-500/10 px-2 py-0.5 text-[11px] font-medium text-emerald-300">
+                              <ShieldCheck className="h-3 w-3" /> Ready
+                            </span>
+                          )}
+                          {netDisabled && (
+                            <span className="inline-flex items-center gap-1 rounded-md border border-rose-500/30 bg-rose-500/10 px-2 py-0.5 text-[11px] font-semibold text-rose-300">
+                              <AlertTriangle className="h-3 w-3" /> Network Paused
+                            </span>
+                          )}
+                        </div>
 
-        <Button
-          type="submit"
-          variant="gold"
-          disabled={walletSubmitting}
-          isLoading={walletSubmitting}
-          className="w-full sm:w-auto"
-        >
-          {me?.payoutWallet?.address ? 'Update Wallet ID' : 'Save & Register Wallet ID'}
-        </Button>
-      </form>
-    </section>
+                        <div className="mt-2 flex flex-wrap items-center gap-2 font-mono text-xs text-slate-200 break-all">
+                          <span>{w.address}</span>
+                          <CopyButton value={w.address} />
+                        </div>
+
+                        <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-400">
+                          <span>{w.networkLabel || getNetworkLongLabelClient(w.network)}</span>
+                          {w.minWithdrawal !== undefined && w.maxWithdrawal !== undefined && (
+                            <span>
+                              Limits: {w.minWithdrawal}–{Number(w.maxWithdrawal).toLocaleString()}{' '}
+                              {w.asset}
+                            </span>
+                          )}
+                          {w.feeConfig && (
+                            <span>Fee: {formatNetworkFeeTag(w.feeConfig, w.asset)}</span>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      {!w.isDefault && (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          disabled={isBusy}
+                          onClick={() => handleSetDefault(w)}
+                        >
+                          <CheckCircle2 className="mr-1 h-3.5 w-3.5" />
+                          Set Default
+                        </Button>
+                      )}
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled={isBusy}
+                        onClick={() => {
+                          setEditingWallet(w);
+                          setModalOpen(true);
+                        }}
+                      >
+                        <Pencil className="mr-1 h-3.5 w-3.5" />
+                        Edit
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        disabled={isBusy}
+                        onClick={() => handleRemove(w)}
+                        className="text-rose-300 hover:bg-rose-500/10 hover:text-rose-200"
+                      >
+                        <Trash2 className="mr-1 h-3.5 w-3.5" />
+                        Remove
+                      </Button>
+                    </div>
+                  </div>
+                </motion.div>
+              );
+            })}
+          </AnimatePresence>
+        </div>
+      )}
+
+      <div className="mt-4 flex items-start gap-2 rounded-xl border border-white/[0.06] bg-white/[0.02] p-3 text-[11px] text-slate-400">
+        <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-400" />
+        <span>
+          Always verify your destination address matches the exact blockchain network standard
+          (e.g., send TRC-20 only to TRON addresses starting with T, and BEP-20/ERC-20 only to 0x
+          addresses). Cross-chain transfers to an incompatible wallet cannot be recovered.
+        </span>
+      </div>
+
+      <AddEditPayoutWalletModal
+        open={modalOpen}
+        onClose={() => {
+          setModalOpen(false);
+          setEditingWallet(null);
+        }}
+        networks={supportedNetworks}
+        editingWallet={editingWallet}
+        me={me}
+        onSaved={async (updatedMe) => {
+          await invalidateAll(updatedMe);
+          setStatusFeedback({
+            type: 'ok',
+            message: editingWallet
+              ? 'Payout wallet updated successfully.'
+              : 'New payout wallet verified and saved.',
+          });
+        }}
+      />
+    </div>
   );
 }

@@ -1,42 +1,31 @@
 'use client';
 
 import * as React from 'react';
+import { useSearchParams } from 'next/navigation';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { apiRequest, ClientApiError } from '../../../lib/api';
-import { notifyPortfolioUpdated } from '../../../lib/portfolio-events';
-import { buildQueryString, useDebouncedValue } from '../../../components/TableControls';
+import {
+  AddEditPayoutWalletModal,
+  normalizeNetCodeClient,
+} from '../../../components/PayoutNetworkControls';
 import { WithdrawHero } from './components/WithdrawHero';
 import { WithdrawSummaryGrid } from './components/WithdrawSummaryGrid';
 import { WithdrawFormCard } from './components/WithdrawFormCard';
 import { WithdrawHistoryCard } from './components/WithdrawHistoryCard';
-import { WithdrawConfirmModal } from './components/WithdrawConfirmModal';
 import { WithdrawRulesAndBreakdown } from './components/WithdrawRulesAndBreakdown';
-import styles from './withdraw.module.css';
+import { WithdrawConfirmModal } from './components/WithdrawConfirmModal';
+import { WithdrawDetailModal } from './components/WithdrawDetailModal';
 
-const LazyWithdrawDetailModal = React.lazy(() =>
-  import('./components/WithdrawDetailModal').then((m) => ({
-    default: m.WithdrawDetailModal,
-  })),
-);
+const VALID_SOURCES = new Set(['AUTO', 'PROFIT', 'PRINCIPAL']);
 
 export default function WithdrawPage() {
   const queryClient = useQueryClient();
+  const searchParams = useSearchParams();
 
-  const [sourceBucket, setSourceBucket] = React.useState('PROFIT');
-  const [amount, setAmount] = React.useState('');
-  const [sourceInitialized, setSourceInitialized] = React.useState(false);
+  const urlSource = searchParams?.get('source')?.toUpperCase() || '';
+  const initialSource = VALID_SOURCES.has(urlSource) ? urlSource : null;
 
-  // Confirm Modal State
-  const [confirmDraft, setConfirmDraft] = React.useState(null);
-  const [submitting, setSubmitting] = React.useState(false);
-  const [submitError, setSubmitError] = React.useState('');
-  const [createdReceipt, setCreatedReceipt] = React.useState(null);
-
-  // Detail Modal State
-  const [detailTarget, setDetailTarget] = React.useState(null);
-
-  // History Filters & Pagination (default 5 rows per design spec)
-  const [filters, setFilters] = React.useState({
+  const [historyFilters, setHistoryFilters] = React.useState({
     page: 1,
     limit: 5,
     search: '',
@@ -44,134 +33,191 @@ export default function WithdrawPage() {
     sourceBucket: '',
     dateFrom: '',
     dateTo: '',
-    sort: 'createdAt:desc',
   });
+  const [debouncedSearch, setDebouncedSearch] = React.useState('');
 
-  const debouncedSearch = useDebouncedValue(filters.search, 300);
+  React.useEffect(() => {
+    const timer = setTimeout(() => {
+      setDebouncedSearch(historyFilters.search.trim());
+    }, 280);
+    return () => clearTimeout(timer);
+  }, [historyFilters.search]);
+
+  const [selectedNetworkId, setSelectedNetworkId] = React.useState('');
+  const [selectedWalletId, setSelectedWalletId] = React.useState('');
+  const [addWalletOpen, setAddWalletOpen] = React.useState(false);
+  const [addWalletInitialNetId, setAddWalletInitialNetId] = React.useState('');
+
+  const [pendingDraft, setPendingDraft] = React.useState(null);
+  const [createdReceipt, setCreatedReceipt] = React.useState(null);
+  const [submitting, setSubmitting] = React.useState(false);
+  const [submitError, setSubmitError] = React.useState(null);
+  const [detailWithdrawal, setDetailWithdrawal] = React.useState(null);
 
   const { data: summary, isLoading: summaryLoading } = useQuery({
     queryKey: ['withdrawal-summary'],
     queryFn: () => apiRequest('/withdrawals/summary'),
     staleTime: 10_000,
+    refetchInterval: 20_000,
   });
 
-  // Smart initial default: pick Earnings if eligible, else All Available / Principal
-  React.useEffect(() => {
-    if (sourceInitialized || !summary) return;
-    const earnings = Number(summary.withdrawableEarnings ?? 0);
-    const principal = Number(summary.availablePrincipal ?? 0);
-    const minW = Number(summary.minWithdrawal ?? 20);
-    const minProfitW = Number(summary.minProfitWithdrawal ?? minW);
+  const { data: me } = useQuery({
+    queryKey: ['users-me'],
+    queryFn: () => apiRequest('/users/me'),
+    staleTime: 20_000,
+  });
 
-    if (earnings >= minProfitW) {
-      setSourceBucket('PROFIT');
-    } else if (principal >= minW && earnings < minProfitW) {
-      setSourceBucket('PRINCIPAL');
-    } else {
-      setSourceBucket('AUTO');
-    }
-    setSourceInitialized(true);
-  }, [summary, sourceInitialized]);
-
-  const [sortBy, sortOrder] = filters.sort.split(':');
-  const queryParams = React.useMemo(
-    () => ({
-      paginated: 1,
-      page: filters.page,
-      limit: filters.limit,
-      q: debouncedSearch || undefined,
-      status: filters.status || undefined,
-      sourceBucket: filters.sourceBucket || undefined,
-      dateFrom: filters.dateFrom || undefined,
-      dateTo: filters.dateTo || undefined,
-      sortBy,
-      sortOrder,
-    }),
-    [
-      filters.page,
-      filters.limit,
-      debouncedSearch,
-      filters.status,
-      filters.sourceBucket,
-      filters.dateFrom,
-      filters.dateTo,
-      sortBy,
-      sortOrder,
-    ],
+  const supportedNetworks = React.useMemo(
+    () => (Array.isArray(summary?.supportedNetworks) ? summary.supportedNetworks : []),
+    [summary],
+  );
+  const payoutWallets = React.useMemo(
+    () => (Array.isArray(summary?.payoutWallets) ? summary.payoutWallets : []),
+    [summary],
   );
 
-  const { data: withdrawalsResp, isFetching: historyLoading } = useQuery({
-    queryKey: ['my-withdrawals', queryParams],
-    queryFn: () => apiRequest(`/withdrawals${buildQueryString(queryParams)}`),
+  // Sync default selected network from default saved wallet or first active admin network
+  React.useEffect(() => {
+    if (supportedNetworks.length === 0) return;
+    const stillValid = supportedNetworks.some((n) => n.id === selectedNetworkId);
+    if (stillValid) return;
+
+    const defaultWallet = payoutWallets.find((w) => w.isDefault) || payoutWallets[0];
+    const matchByDefault = defaultWallet
+      ? supportedNetworks.find(
+          (n) =>
+            normalizeNetCodeClient(n.network) === normalizeNetCodeClient(defaultWallet.network) &&
+            n.isAvailableForWithdrawal !== false,
+        )
+      : null;
+
+    const fallbackNet =
+      matchByDefault ||
+      supportedNetworks.find((n) => n.isAvailableForWithdrawal !== false) ||
+      supportedNetworks[0];
+
+    if (fallbackNet) {
+      setSelectedNetworkId(fallbackNet.id);
+    }
+  }, [supportedNetworks, payoutWallets, selectedNetworkId]);
+
+  const selectedNetwork = React.useMemo(
+    () =>
+      supportedNetworks.find((n) => n.id === selectedNetworkId) ||
+      supportedNetworks.find((n) => n.isAvailableForWithdrawal !== false) ||
+      supportedNetworks[0] ||
+      null,
+    [supportedNetworks, selectedNetworkId],
+  );
+
+  // Keep selected wallet synchronized when user switches networks
+  React.useEffect(() => {
+    if (!selectedNetwork) return;
+    const netCode = normalizeNetCodeClient(selectedNetwork.network);
+    const matching = payoutWallets.filter((w) => normalizeNetCodeClient(w.network) === netCode);
+    if (matching.length === 0) {
+      if (selectedWalletId) setSelectedWalletId('');
+      return;
+    }
+    if (!matching.some((w) => w.id === selectedWalletId)) {
+      const def = matching.find((w) => w.isDefault) || matching[0];
+      setSelectedWalletId(def.id);
+    }
+  }, [selectedNetwork, payoutWallets, selectedWalletId]);
+
+  const historyQueryParams = React.useMemo(
+    () => ({
+      paginated: 1,
+      page: historyFilters.page,
+      limit: historyFilters.limit,
+      sort: 'newest',
+      q: debouncedSearch || undefined,
+      status: historyFilters.status || undefined,
+      sourceBucket: historyFilters.sourceBucket || undefined,
+      dateFrom: historyFilters.dateFrom || undefined,
+      dateTo: historyFilters.dateTo || undefined,
+    }),
+    [historyFilters, debouncedSearch],
+  );
+
+  const { data: historyResp, isFetching: historyFetching } = useQuery({
+    queryKey: ['withdrawals-history', historyQueryParams],
+    queryFn: () => {
+      const params = new URLSearchParams();
+      Object.entries(historyQueryParams).forEach(([k, v]) => {
+        if (v !== undefined && v !== '') params.set(k, String(v));
+      });
+      return apiRequest(`/withdrawals?${params.toString()}`);
+    },
+    staleTime: 10_000,
+    refetchInterval: 20_000,
     placeholderData: (prev) => prev,
   });
 
-  const withdrawals = Array.isArray(withdrawalsResp)
-    ? withdrawalsResp
-    : withdrawalsResp?.items || [];
-  const pagination = withdrawalsResp?.pagination || {
-    page: filters.page,
-    limit: filters.limit,
-    totalRecords: withdrawals.length,
-    totalPages: 1,
-  };
-
-  const handleUpdateFilter = React.useCallback((key, value) => {
-    setFilters((prev) => {
-      if (key === 'page') return { ...prev, page: value };
-      return { ...prev, [key]: value, page: 1 };
-    });
+  const handleUpdateFilter = React.useCallback((key, val) => {
+    setHistoryFilters((prev) => ({
+      ...prev,
+      [key]: val,
+      page: key === 'page' ? val : 1,
+    }));
   }, []);
 
   const handleResetFilters = React.useCallback(() => {
-    setFilters((prev) => ({
+    setHistoryFilters({
       page: 1,
-      limit: prev.limit,
+      limit: 5,
       search: '',
       status: '',
       sourceBucket: '',
       dateFrom: '',
       dateTo: '',
-      sort: 'createdAt:desc',
-    }));
+    });
   }, []);
 
-  const handleConfirmWithdrawal = async ({
-    amount: reqAmount,
-    sourceBucket: reqBucket,
-    totpCode,
-    securityPassword,
-    idempotencyKey,
-  }) => {
+  const handleOpenReview = React.useCallback((draft) => {
+    setSubmitError(null);
+    setCreatedReceipt(null);
+    setPendingDraft(draft);
+  }, []);
+
+  const handleConfirmSubmit = async ({ totpCode, securityPassword }) => {
+    if (!pendingDraft) return;
     setSubmitting(true);
-    setSubmitError('');
+    setSubmitError(null);
+    const idempotencyKey =
+      typeof crypto !== 'undefined' && crypto.randomUUID
+        ? crypto.randomUUID()
+        : `wdr-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+
     try {
       const created = await apiRequest('/withdrawals', {
         method: 'POST',
-        headers: idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : undefined,
+        headers: { 'Idempotency-Key': idempotencyKey },
         body: JSON.stringify({
-          amount: Number(reqAmount),
-          sourceBucket: reqBucket,
-          network: 'BNB_SMART_CHAIN',
-          totpCode,
-          securityPassword,
+          amount: pendingDraft.amount,
+          sourceBucket: pendingDraft.sourceBucket,
+          asset: pendingDraft.asset,
+          network: pendingDraft.network,
+          platformWalletId: pendingDraft.platformWalletId,
+          payoutWalletId: pendingDraft.payoutWalletId,
+          destinationAddress: pendingDraft.destinationAddress,
+          ...(totpCode ? { totpCode } : {}),
+          ...(securityPassword ? { securityPassword } : {}),
         }),
       });
 
       setCreatedReceipt(created);
-      setAmount('');
-      notifyPortfolioUpdated('withdrawal');
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['withdrawal-summary'] }),
-        queryClient.invalidateQueries({ queryKey: ['wallet-overview'] }),
-        queryClient.invalidateQueries({ queryKey: ['portfolio-overview'] }),
-        queryClient.invalidateQueries({ queryKey: ['portfolio-activity'] }),
-        queryClient.invalidateQueries({ queryKey: ['my-withdrawals'] }),
-        queryClient.invalidateQueries({ queryKey: ['user-ledger'] }),
+        queryClient.invalidateQueries({ queryKey: ['withdrawals-history'] }),
+        queryClient.invalidateQueries({ queryKey: ['portfolio'] }),
+        queryClient.invalidateQueries({ queryKey: ['wallet'] }),
       ]);
     } catch (err) {
       setSubmitError(
-        err instanceof ClientApiError ? err.message : 'Unable to submit withdrawal request.',
+        err instanceof ClientApiError
+          ? err.message
+          : 'Failed to submit withdrawal request. Please retry.',
       );
     } finally {
       setSubmitting(false);
@@ -179,70 +225,94 @@ export default function WithdrawPage() {
   };
 
   return (
-    <div className={styles.pageWrap}>
-      <WithdrawHero summary={summary} />
+    <div className="space-y-5">
+      <WithdrawHero summary={summary} selectedNetwork={selectedNetwork} />
 
       <WithdrawSummaryGrid summary={summary} loading={summaryLoading} />
 
-      <div className={styles.mainGrid}>
-        <WithdrawFormCard
-          summary={summary}
-          loading={summaryLoading}
-          sourceBucket={sourceBucket}
-          onSelectSource={setSourceBucket}
-          amount={amount}
-          onChangeAmount={setAmount}
-          onOpenConfirm={(draft) => {
-            setSubmitError('');
-            setCreatedReceipt(null);
-            setConfirmDraft(draft);
-          }}
-        />
+      <div className="grid grid-cols-1 gap-5 lg:grid-cols-12 items-start">
+        <div className="lg:col-span-5">
+          <WithdrawFormCard
+            key={`wdr-form-${initialSource || 'default'}`}
+            summary={summary}
+            loading={summaryLoading}
+            selectedNetwork={selectedNetwork}
+            onSelectNetwork={(net) => setSelectedNetworkId(net.id)}
+            selectedWalletId={selectedWalletId}
+            onSelectWalletId={setSelectedWalletId}
+            onOpenAddWallet={(netId) => {
+              setAddWalletInitialNetId(netId || selectedNetwork?.id || '');
+              setAddWalletOpen(true);
+            }}
+            onReviewSubmit={handleOpenReview}
+          />
+        </div>
 
-        <WithdrawHistoryCard
-          summary={summary}
-          withdrawals={withdrawals}
-          pagination={pagination}
-          loading={historyLoading}
-          filters={filters}
-          queryParams={queryParams}
-          onUpdateFilter={handleUpdateFilter}
-          onResetFilters={handleResetFilters}
-          onSelectWithdrawal={(row) => setDetailTarget(row)}
-        />
+        <div className="lg:col-span-7">
+          <WithdrawHistoryCard
+            history={historyResp}
+            totalWithdrawn={summary?.totalWithdrawn ?? '0.00'}
+            filters={historyFilters}
+            onUpdateFilter={handleUpdateFilter}
+            onResetFilters={handleResetFilters}
+            onSelectWithdrawal={(row) => setDetailWithdrawal(row)}
+            loading={historyFetching}
+          />
+        </div>
       </div>
 
-      <WithdrawRulesAndBreakdown summary={summary} />
+      <WithdrawRulesAndBreakdown summary={summary} selectedNetwork={selectedNetwork} />
 
       <WithdrawConfirmModal
-        open={Boolean(confirmDraft)}
-        draft={confirmDraft}
-        summary={summary}
+        draft={pendingDraft}
+        twoFactorEnabled={Boolean(summary?.security?.twoFactorEnabled)}
+        hasPassword={summary?.security?.hasPassword !== false}
+        reviewSlaHours={summary?.reviewSlaHours ?? 24}
         submitting={submitting}
         submitError={submitError}
         createdReceipt={createdReceipt}
         onClose={() => {
-          setConfirmDraft(null);
+          setPendingDraft(null);
           setCreatedReceipt(null);
-          setSubmitError('');
+          setSubmitError(null);
         }}
-        onConfirm={handleConfirmWithdrawal}
-        onViewCreatedDetails={(createdRow) => {
-          setConfirmDraft(null);
+        onConfirm={handleConfirmSubmit}
+        onViewCreatedDetails={(created) => {
+          setPendingDraft(null);
           setCreatedReceipt(null);
-          setDetailTarget(createdRow);
+          setDetailWithdrawal(created);
         }}
       />
 
-      {detailTarget ? (
-        <React.Suspense fallback={null}>
-          <LazyWithdrawDetailModal
-            withdrawal={detailTarget}
-            reviewSlaHours={Number(summary?.reviewSlaHours ?? 24)}
-            onClose={() => setDetailTarget(null)}
-          />
-        </React.Suspense>
-      ) : null}
+      <WithdrawDetailModal
+        withdrawal={detailWithdrawal}
+        reviewSlaHours={summary?.reviewSlaHours ?? 24}
+        onClose={() => setDetailWithdrawal(null)}
+      />
+
+      <AddEditPayoutWalletModal
+        open={addWalletOpen}
+        onClose={() => setAddWalletOpen(false)}
+        networks={supportedNetworks}
+        initialNetworkId={addWalletInitialNetId}
+        me={me || { security: summary?.security }}
+        onSaved={async (updatedMe, savedPayload) => {
+          if (updatedMe) {
+            queryClient.setQueryData(['users-me'], updatedMe);
+          }
+          const matchedNet = supportedNetworks.find(
+            (n) =>
+              normalizeNetCodeClient(n.network) === normalizeNetCodeClient(savedPayload?.network),
+          );
+          if (matchedNet) {
+            setSelectedNetworkId(matchedNet.id);
+          }
+          await Promise.all([
+            queryClient.invalidateQueries({ queryKey: ['withdrawal-summary'] }),
+            queryClient.invalidateQueries({ queryKey: ['users-me'] }),
+          ]);
+        }}
+      />
     </div>
   );
 }

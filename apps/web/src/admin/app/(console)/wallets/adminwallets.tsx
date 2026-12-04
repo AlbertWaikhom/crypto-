@@ -28,6 +28,12 @@ interface PlatformWalletItem {
   paymentInstructions: string;
   minDeposit: number;
   maxDeposit: number;
+  minWithdrawal?: number;
+  maxWithdrawal?: number;
+  withdrawalFeeType?: 'FIXED' | 'PERCENT';
+  withdrawalFeeValue?: number;
+  withdrawalNetworkFee?: number;
+  withdrawalsEnabled?: boolean;
   isActive: boolean;
   isDefault?: boolean;
   depositCount?: number;
@@ -43,6 +49,8 @@ interface WalletNetworkOption {
   network: string;
   defaultMin: string;
   defaultMax: string;
+  defaultMinWithdrawal?: string;
+  defaultMaxWithdrawal?: string;
   addressHint: string;
   instructions: string;
 }
@@ -55,6 +63,8 @@ const SUPPORTED_WALLET_OPTIONS: WalletNetworkOption[] = [
     network: 'BEP20',
     defaultMin: '10',
     defaultMax: '100000',
+    defaultMinWithdrawal: '10',
+    defaultMaxWithdrawal: '10000',
     addressHint: 'Enter 0x... BEP-20 address',
     instructions:
       'Transfer BEP-20 USDT over BNB Smart Chain (BSC). Funds are automatically detected and credited.',
@@ -66,6 +76,8 @@ const SUPPORTED_WALLET_OPTIONS: WalletNetworkOption[] = [
     network: 'TRC20',
     defaultMin: '10',
     defaultMax: '100000',
+    defaultMinWithdrawal: '20',
+    defaultMaxWithdrawal: '5000',
     addressHint: 'Enter T... TRON TRC-20 address',
     instructions:
       'Send TRC-20 USDT strictly via the TRON network. Low network gas fees with rapid settlement.',
@@ -77,6 +89,8 @@ const SUPPORTED_WALLET_OPTIONS: WalletNetworkOption[] = [
     network: 'ERC20',
     defaultMin: '10',
     defaultMax: '100000',
+    defaultMinWithdrawal: '50',
+    defaultMaxWithdrawal: '20000',
     addressHint: 'Enter 0x... Ethereum ERC-20 address',
     instructions:
       'Send USDT via Ethereum ERC-20 standard. Ensure adequate ETH is reserved in your outbound wallet for gas fees.',
@@ -88,6 +102,8 @@ const SUPPORTED_WALLET_OPTIONS: WalletNetworkOption[] = [
     network: 'BEP20',
     defaultMin: '10',
     defaultMax: '100000',
+    defaultMinWithdrawal: '10',
+    defaultMaxWithdrawal: '10000',
     addressHint: 'Enter 0x... BEP-20 address',
     instructions:
       'Transfer BEP-20 USDC strictly over BNB Smart Chain (BSC). Verify network before dispatch.',
@@ -99,6 +115,8 @@ const SUPPORTED_WALLET_OPTIONS: WalletNetworkOption[] = [
     network: 'ERC20',
     defaultMin: '10',
     defaultMax: '100000',
+    defaultMinWithdrawal: '50',
+    defaultMaxWithdrawal: '20000',
     addressHint: 'Enter 0x... Ethereum ERC-20 address',
     instructions:
       'Send USDC via Ethereum ERC-20 standard. Ensure adequate ETH is available for network gas fees.',
@@ -110,6 +128,8 @@ const SUPPORTED_WALLET_OPTIONS: WalletNetworkOption[] = [
     network: 'BTC',
     defaultMin: '50',
     defaultMax: '100000',
+    defaultMinWithdrawal: '25',
+    defaultMaxWithdrawal: '25000',
     addressHint: 'Enter bc1..., 1..., or 3... BTC address',
     instructions:
       'Send Native Bitcoin (BTC) to this address. Requires 3 blockchain network confirmations.',
@@ -121,6 +141,8 @@ const SUPPORTED_WALLET_OPTIONS: WalletNetworkOption[] = [
     network: 'ETH',
     defaultMin: '50',
     defaultMax: '100000',
+    defaultMinWithdrawal: '25',
+    defaultMaxWithdrawal: '25000',
     addressHint: 'Enter 0x... Ethereum address',
     instructions:
       'Send native ETH directly to this receiving treasury address. Requires 12 network block confirmations.',
@@ -132,6 +154,8 @@ const SUPPORTED_WALLET_OPTIONS: WalletNetworkOption[] = [
     network: 'BEP20',
     defaultMin: '10',
     defaultMax: '100000',
+    defaultMinWithdrawal: '10',
+    defaultMaxWithdrawal: '10000',
     addressHint: 'Enter 0x... BNB Smart Chain address',
     instructions:
       'Send native BNB over BNB Smart Chain (BEP-20). Do not dispatch via BEP-2 memo networks.',
@@ -143,6 +167,8 @@ const SUPPORTED_WALLET_OPTIONS: WalletNetworkOption[] = [
     network: 'SOL',
     defaultMin: '20',
     defaultMax: '100000',
+    defaultMinWithdrawal: '15',
+    defaultMaxWithdrawal: '15000',
     addressHint: 'Enter Solana base58 address',
     instructions:
       'Send native SOL strictly on the Solana network. Rapid finality confirmations apply.',
@@ -154,6 +180,8 @@ const SUPPORTED_WALLET_OPTIONS: WalletNetworkOption[] = [
     network: 'POLYGON',
     defaultMin: '10',
     defaultMax: '100000',
+    defaultMinWithdrawal: '10',
+    defaultMaxWithdrawal: '10000',
     addressHint: 'Enter 0x... Polygon POS address',
     instructions:
       'Send USDT strictly via the Polygon POS network. Ensure adequate POL/MATIC for gas fees.',
@@ -177,6 +205,14 @@ export default function AdminWalletsPage({ embedded = false }: { embedded?: bool
   );
   const [formMin, setFormMin] = React.useState(SUPPORTED_WALLET_OPTIONS[0].defaultMin);
   const [formMax, setFormMax] = React.useState(SUPPORTED_WALLET_OPTIONS[0].defaultMax);
+  const [formMinWithdrawal, setFormMinWithdrawal] = React.useState('10');
+  const [formMaxWithdrawal, setFormMaxWithdrawal] = React.useState('10000');
+  const [formWithdrawalFeeType, setFormWithdrawalFeeType] = React.useState<'FIXED' | 'PERCENT'>(
+    'FIXED',
+  );
+  const [formWithdrawalFeeValue, setFormWithdrawalFeeValue] = React.useState('0');
+  const [formWithdrawalNetworkFee, setFormWithdrawalNetworkFee] = React.useState('0');
+  const [formWithdrawalsEnabled, setFormWithdrawalsEnabled] = React.useState(true);
   const [formActive, setFormActive] = React.useState(true);
 
   const [feedback, setFeedback] = React.useState<{
@@ -228,6 +264,12 @@ export default function AdminWalletsPage({ embedded = false }: { embedded?: bool
         paymentInstructions: formInstructions.trim(),
         minDeposit: Number(formMin) || 10,
         maxDeposit: Number(formMax) || 100000,
+        minWithdrawal: Number(formMinWithdrawal) || 10,
+        maxWithdrawal: Number(formMaxWithdrawal) || 10000,
+        withdrawalFeeType: formWithdrawalFeeType,
+        withdrawalFeeValue: Number(formWithdrawalFeeValue) || 0,
+        withdrawalNetworkFee: Number(formWithdrawalNetworkFee) || 0,
+        withdrawalsEnabled: formWithdrawalsEnabled,
         isActive: formActive,
       };
       if (editingWallet) {
@@ -251,6 +293,7 @@ export default function AdminWalletsPage({ embedded = false }: { embedded?: bool
       setModalOpen(false);
       setEditingWallet(null);
       void queryClient.invalidateQueries({ queryKey: ['admin-wallets'] });
+      void queryClient.invalidateQueries({ queryKey: ['withdrawal-summary'] });
     },
     onError: (err) => {
       setFeedback({
@@ -269,6 +312,7 @@ export default function AdminWalletsPage({ embedded = false }: { embedded?: bool
     },
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ['admin-wallets'] });
+      void queryClient.invalidateQueries({ queryKey: ['withdrawal-summary'] });
     },
   });
 
@@ -281,6 +325,7 @@ export default function AdminWalletsPage({ embedded = false }: { embedded?: bool
     onSuccess: () => {
       setFeedback({ type: 'ok', message: 'Wallet removed successfully.' });
       void queryClient.invalidateQueries({ queryKey: ['admin-wallets'] });
+      void queryClient.invalidateQueries({ queryKey: ['withdrawal-summary'] });
     },
     onError: (err) => {
       setFeedback({
@@ -301,6 +346,12 @@ export default function AdminWalletsPage({ embedded = false }: { embedded?: bool
     setFormInstructions(initial.instructions);
     setFormMin(initial.defaultMin);
     setFormMax(initial.defaultMax);
+    setFormMinWithdrawal(initial.defaultMinWithdrawal || '10');
+    setFormMaxWithdrawal(initial.defaultMaxWithdrawal || '10000');
+    setFormWithdrawalFeeType('FIXED');
+    setFormWithdrawalFeeValue('0');
+    setFormWithdrawalNetworkFee('0');
+    setFormWithdrawalsEnabled(true);
     setFormActive(true);
     setModalOpen(true);
   };
@@ -318,6 +369,12 @@ export default function AdminWalletsPage({ embedded = false }: { embedded?: bool
     setFormInstructions(w.paymentInstructions || '');
     setFormMin(String(w.minDeposit));
     setFormMax(String(w.maxDeposit));
+    setFormMinWithdrawal(String(w.minWithdrawal ?? 20));
+    setFormMaxWithdrawal(String(w.maxWithdrawal ?? 50000));
+    setFormWithdrawalFeeType(w.withdrawalFeeType === 'PERCENT' ? 'PERCENT' : 'FIXED');
+    setFormWithdrawalFeeValue(String(w.withdrawalFeeValue ?? 0));
+    setFormWithdrawalNetworkFee(String(w.withdrawalNetworkFee ?? 0));
+    setFormWithdrawalsEnabled(w.withdrawalsEnabled !== false);
     setFormActive(w.isActive);
     setModalOpen(true);
   };
@@ -335,6 +392,8 @@ export default function AdminWalletsPage({ embedded = false }: { embedded?: bool
       setFormInstructions(option.instructions);
       setFormMin(option.defaultMin);
       setFormMax(option.defaultMax);
+      setFormMinWithdrawal(option.defaultMinWithdrawal || '10');
+      setFormMaxWithdrawal(option.defaultMaxWithdrawal || '10000');
     } else if (
       !formInstructions.trim() ||
       SUPPORTED_WALLET_OPTIONS.some((o) => o.instructions === formInstructions.trim())
@@ -511,6 +570,15 @@ export default function AdminWalletsPage({ embedded = false }: { embedded?: bool
                           Disabled (Hidden)
                         </span>
                       )}
+                      {wallet.withdrawalsEnabled !== false && wallet.isActive ? (
+                        <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-amber-300 bg-amber-500/10 px-2 py-0.5 rounded-full border border-amber-500/20">
+                          Payouts Enabled
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-rose-300 bg-rose-500/10 px-2 py-0.5 rounded-full border border-rose-500/20">
+                          Payouts Paused
+                        </span>
+                      )}
                     </div>
 
                     <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[11px] sm:text-xs text-amber-300 mt-2 bg-slate-950/80 p-2.5 rounded-xl border border-slate-800">
@@ -529,12 +597,28 @@ export default function AdminWalletsPage({ embedded = false }: { embedded?: bool
 
                     <div className="mt-2.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-400">
                       <span>
-                        Min Deposit: <strong className="text-white">{wallet.minDeposit}</strong>{' '}
+                        Deposit: <strong className="text-white">{wallet.minDeposit}</strong>–
+                        <strong className="text-white">{wallet.maxDeposit}</strong> {wallet.symbol}
+                      </span>
+                      <span>
+                        Withdraw:{' '}
+                        <strong className="text-amber-300">
+                          {wallet.minWithdrawal ?? 20}–{wallet.maxWithdrawal ?? 50000}
+                        </strong>{' '}
                         {wallet.symbol}
                       </span>
                       <span>
-                        Max Deposit: <strong className="text-white">{wallet.maxDeposit}</strong>{' '}
-                        {wallet.symbol}
+                        Payout Fee:{' '}
+                        <strong className="text-slate-200">
+                          {Number(wallet.withdrawalFeeValue || 0) > 0
+                            ? wallet.withdrawalFeeType === 'PERCENT'
+                              ? `${wallet.withdrawalFeeValue}%`
+                              : `${wallet.withdrawalFeeValue} ${wallet.symbol}`
+                            : '0'}
+                          {Number(wallet.withdrawalNetworkFee || 0) > 0
+                            ? ` + ${wallet.withdrawalNetworkFee} net`
+                            : ''}
+                        </strong>
                       </span>
                       <span>
                         Deposits:{' '}
@@ -733,7 +817,7 @@ export default function AdminWalletsPage({ embedded = false }: { embedded?: bool
                 <div className="grid grid-cols-2 gap-2.5 sm:gap-3">
                   <div>
                     <label htmlFor="wallet-min-deposit" className={styles.label}>
-                      Minimum Deposit
+                      Minimum Deposit ({formSymbol})
                     </label>
                     <input
                       id="wallet-min-deposit"
@@ -747,7 +831,7 @@ export default function AdminWalletsPage({ embedded = false }: { embedded?: bool
                   </div>
                   <div>
                     <label htmlFor="wallet-max-deposit" className={styles.label}>
-                      Maximum Deposit
+                      Maximum Deposit ({formSymbol})
                     </label>
                     <input
                       id="wallet-max-deposit"
@@ -758,6 +842,94 @@ export default function AdminWalletsPage({ embedded = false }: { embedded?: bool
                       onChange={(e) => setFormMax(e.target.value)}
                       className={styles.input}
                     />
+                  </div>
+                </div>
+
+                {/* Withdrawal Limits & Fee Configuration (Single Source of Truth) */}
+                <div className="rounded-xl border border-amber-500/20 bg-amber-500/[0.04] p-3 space-y-2.5">
+                  <div className="text-[11px] font-bold uppercase tracking-wider text-amber-300">
+                    Investor Withdrawal Limits &amp; Fee Rules
+                  </div>
+                  <div className="grid grid-cols-2 gap-2.5 sm:gap-3">
+                    <div>
+                      <label htmlFor="wallet-min-withdrawal" className={styles.label}>
+                        Min Withdrawal ({formSymbol})
+                      </label>
+                      <input
+                        id="wallet-min-withdrawal"
+                        type="number"
+                        min="0.01"
+                        step="0.01"
+                        required
+                        value={formMinWithdrawal}
+                        onChange={(e) => setFormMinWithdrawal(e.target.value)}
+                        className={styles.input}
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="wallet-max-withdrawal" className={styles.label}>
+                        Max Withdrawal ({formSymbol})
+                      </label>
+                      <input
+                        id="wallet-max-withdrawal"
+                        type="number"
+                        min="0.01"
+                        step="0.01"
+                        required
+                        value={formMaxWithdrawal}
+                        onChange={(e) => setFormMaxWithdrawal(e.target.value)}
+                        className={styles.input}
+                      />
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-3 gap-2">
+                    <div>
+                      <label htmlFor="wallet-fee-type" className={styles.label}>
+                        Fee Type
+                      </label>
+                      <select
+                        id="wallet-fee-type"
+                        value={formWithdrawalFeeType}
+                        onChange={(e) =>
+                          setFormWithdrawalFeeType(
+                            e.target.value === 'PERCENT' ? 'PERCENT' : 'FIXED',
+                          )
+                        }
+                        className={styles.input}
+                      >
+                        <option value="FIXED">Fixed</option>
+                        <option value="PERCENT">Percent %</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label htmlFor="wallet-fee-value" className={styles.label}>
+                        {formWithdrawalFeeType === 'PERCENT' ? 'Fee (%)' : `Fee (${formSymbol})`}
+                      </label>
+                      <input
+                        id="wallet-fee-value"
+                        type="number"
+                        min="0"
+                        max={formWithdrawalFeeType === 'PERCENT' ? '50' : undefined}
+                        step="0.01"
+                        value={formWithdrawalFeeValue}
+                        onChange={(e) => setFormWithdrawalFeeValue(e.target.value)}
+                        className={styles.input}
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="wallet-network-fee" className={styles.label}>
+                        Net Fee ({formSymbol})
+                      </label>
+                      <input
+                        id="wallet-network-fee"
+                        type="number"
+                        min="0"
+                        step="0.01"
+                        value={formWithdrawalNetworkFee}
+                        onChange={(e) => setFormWithdrawalNetworkFee(e.target.value)}
+                        className={styles.input}
+                      />
+                    </div>
                   </div>
                 </div>
 
@@ -779,23 +951,44 @@ export default function AdminWalletsPage({ embedded = false }: { embedded?: bool
 
               {/* Pinned Footer so toggle & buttons stay visible on all screen sizes */}
               <div className={styles.modalFooter}>
-                <div className="flex items-center justify-between gap-3 p-2.5 sm:p-3 rounded-xl bg-slate-900 border border-slate-800">
-                  <div className="min-w-0">
-                    <div className="text-xs font-semibold text-white">Active Payment Method</div>
-                    <div className="text-[11px] text-slate-400 leading-snug">
-                      When active, investors can choose this payment method on deposit.
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div className="flex items-center justify-between gap-3 p-2.5 rounded-xl bg-slate-900 border border-slate-800">
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold text-white">Active Payment Network</div>
+                      <div className="text-[11px] text-slate-400 leading-snug">
+                        Show this network on deposits &amp; investor dashboards.
+                      </div>
                     </div>
+
+                    <label className="relative inline-flex cursor-pointer items-center shrink-0">
+                      <input
+                        type="checkbox"
+                        checked={formActive}
+                        onChange={(e) => setFormActive(e.target.checked)}
+                        className="peer sr-only"
+                      />
+                      <div className="h-6 w-11 rounded-full bg-slate-800 peer-checked:bg-amber-500 peer-focus:ring-2 peer-focus:ring-amber-400/20 after:absolute after:top-[2px] after:left-[2px] after:h-5 after:w-5 after:rounded-full after:bg-white after:transition-all after:content-[''] peer-checked:after:translate-x-full peer-checked:after:border-white" />
+                    </label>
                   </div>
 
-                  <label className="relative inline-flex cursor-pointer items-center shrink-0">
-                    <input
-                      type="checkbox"
-                      checked={formActive}
-                      onChange={(e) => setFormActive(e.target.checked)}
-                      className="peer sr-only"
-                    />
-                    <div className="h-6 w-11 rounded-full bg-slate-800 peer-checked:bg-amber-500 peer-focus:ring-2 peer-focus:ring-amber-400/20 after:absolute after:top-[2px] after:left-[2px] after:h-5 after:w-5 after:rounded-full after:bg-white after:transition-all after:content-[''] peer-checked:after:translate-x-full peer-checked:after:border-white" />
-                  </label>
+                  <div className="flex items-center justify-between gap-3 p-2.5 rounded-xl bg-slate-900 border border-slate-800">
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold text-white">Allow Withdrawals</div>
+                      <div className="text-[11px] text-slate-400 leading-snug">
+                        Allow payouts &amp; payout wallets on this network.
+                      </div>
+                    </div>
+
+                    <label className="relative inline-flex cursor-pointer items-center shrink-0">
+                      <input
+                        type="checkbox"
+                        checked={formWithdrawalsEnabled}
+                        onChange={(e) => setFormWithdrawalsEnabled(e.target.checked)}
+                        className="peer sr-only"
+                      />
+                      <div className="h-6 w-11 rounded-full bg-slate-800 peer-checked:bg-emerald-500 peer-focus:ring-2 peer-focus:ring-emerald-400/20 after:absolute after:top-[2px] after:left-[2px] after:h-5 after:w-5 after:rounded-full after:bg-white after:transition-all after:content-[''] peer-checked:after:translate-x-full peer-checked:after:border-white" />
+                    </label>
+                  </div>
                 </div>
 
                 <div className={styles.modalActions}>
